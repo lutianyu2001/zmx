@@ -36,6 +36,10 @@ pub const Tag = enum(u8) {
     ForegroundGet = 23,
     /// The foreground process's name; empty when the daemon can't tell.
     ForegroundData = 24,
+    /// Ask the daemon to switch one attached terminal, named by the id the
+    /// daemon reported to it as `zmx_client`, to another session. Payload:
+    /// "<id>\n<session name>". Unlike `Switch`, it does not go to the leader.
+    SwitchClient = 25,
     Unsupported = 255,
     // Non-exhaustive: this enum comes off the wire via bytesToValue and
     // @enumFromInt, so out-of-range values are representable
@@ -377,7 +381,7 @@ test "Tag wire values are frozen" {
         .{ Tag.LabelSet, 15 },       .{ Tag.LabelClear, 16 },   .{ Tag.LabelData, 17 },
         .{ Tag.Send, 18 },           .{ Tag.EnvGet, 19 },       .{ Tag.EnvSet, 20 },
         .{ Tag.EnvData, 21 },        .{ Tag.Capture, 22 },      .{ Tag.ForegroundGet, 23 },
-        .{ Tag.ForegroundData, 24 }, .{ Tag.Unsupported, 255 },
+        .{ Tag.ForegroundData, 24 }, .{ Tag.SwitchClient, 25 }, .{ Tag.Unsupported, 255 },
     }) |p| try std.testing.expectEqual(@as(u8, p[1]), @backingInt(p[0]));
 }
 

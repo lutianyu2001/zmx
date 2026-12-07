@@ -6,6 +6,8 @@ load test_helper
 
 # pty_attach <hold_seconds> <attach args...>: run `zmx attach <args...>` in a pty
 # for hold_seconds, draining its output so the client never blocks on writes.
+# With PTY_OUT set, the output is saved to that file; with PTY_TYPE set, those
+# bytes are typed a second after attaching, which makes the client the leader.
 pty_attach() {
   local hold="$1"
   shift
@@ -18,13 +20,21 @@ env.update(SHELL="/bin/sh", TERM="xterm-256color")
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 proc = subprocess.Popen([zmx, "attach", *args], stdin=slave, stdout=slave, stderr=slave, env=env)
+out = open(os.environ["PTY_OUT"], "wb", buffering=0) if os.environ.get("PTY_OUT") else None
+typed = os.environ.get("PTY_TYPE", "").encode()
+type_at = time.monotonic() + 1
 deadline = time.monotonic() + hold
 while time.monotonic() < deadline and proc.poll() is None:
+    if typed and time.monotonic() >= type_at:
+        os.write(master, typed)
+        typed = b""
     if select.select([master], [], [], 0.05)[0]:
         try:
-            os.read(master, 65536)
+            data = os.read(master, 65536)
         except OSError:
             break
+        if out:
+            out.write(data)
 if proc.poll() is None:
     proc.kill()
     proc.wait(timeout=5)
@@ -71,6 +81,43 @@ switch_client() {
   line=$(grep -F "name=test-sw-new"$'\t' <<<"$output")
   [[ "$line" != *"role=scratch"* ]]
   [[ "$line" != *"cmd=sleep 30"* ]]
+
+  kill %1 2>/dev/null || true
+}
+
+@test "switch: ZMX_CLIENT moves that terminal, not the leader" {
+  local out="$BATS_TEST_TMPDIR/first.out"
+  PTY_OUT="$out" pty_attach 10 test-sw-pick sleep 30 3>&- &
+  wait_for_clients test-sw-pick 1
+  # The first terminal of a session is client 1, reported in base64.
+  local i
+  for i in $(seq 1 50); do
+    grep -q 'SetUserVar=zmx_client=MQ==' "$out" && break
+    sleep 0.1
+  done
+  grep -q 'SetUserVar=zmx_client=MQ==' "$out"
+
+  PTY_TYPE=$'\x05' pty_attach 10 test-sw-pick 3>&- &
+  wait_for_clients test-sw-pick 2
+  sleep 1.5
+
+  ZMX_SESSION=test-sw-pick ZMX_CLIENT=1 "$ZMX" attach test-sw-picked
+  wait_for_clients test-sw-pick 1
+  wait_for_clients test-sw-picked 1
+
+  kill %1 %2 2>/dev/null || true
+}
+
+@test "switch: ZMX_CLIENT naming no terminal moves nobody" {
+  pty_attach 10 test-sw-none sleep 30 3>&- &
+  wait_for_clients test-sw-none 1
+
+  ZMX_SESSION=test-sw-none ZMX_CLIENT=99 "$ZMX" attach test-sw-nowhere
+  sleep 1
+
+  run "$ZMX" list
+  [[ "$output" != *"name=test-sw-nowhere"* ]]
+  wait_for_clients test-sw-none 1
 
   kill %1 2>/dev/null || true
 }

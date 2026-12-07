@@ -122,6 +122,12 @@ pub fn connect(alloc: Allocator, io: Io, name: []const u8) !i32 {
     return socket.sessionConnect(socket_path);
 }
 
+/// The terminal a switch is for, from `ZMX_CLIENT`; null when unset or not a number.
+fn switchClientId() ?u32 {
+    const value = lib_posix.getenv("ZMX_CLIENT") orelse return null;
+    return std.fmt.parseInt(u32, value, 10) catch null;
+}
+
 /// Attach the current process's stdin/stdout TTY to a session (creating if needed).
 pub fn attach(alloc: Allocator, io: Io, name: []const u8, opts: AttachOptions) !void {
     signal.ignoreSigpipe();
@@ -135,7 +141,14 @@ pub fn attach(alloc: Allocator, io: Io, name: []const u8, opts: AttachOptions) !
         defer lib_posix.close(fd);
         const target_sesh = try socket.getSeshName(alloc, name);
         defer alloc.free(target_sesh);
-        ipc.send(fd, .Switch, target_sesh) catch |err| switch (err) {
+        // ZMX_CLIENT names the terminal to switch, by the id the daemon
+        // reported to it as `zmx_client`; without it the leader switches.
+        const sent = if (switchClientId()) |id| blk: {
+            const payload = try std.fmt.allocPrint(alloc, "{d}\n{s}", .{ id, target_sesh });
+            defer alloc.free(payload);
+            break :blk ipc.send(fd, .SwitchClient, payload);
+        } else ipc.send(fd, .Switch, target_sesh);
+        sent catch |err| switch (err) {
             error.BrokenPipe, error.ConnectionResetByPeer => return,
             else => return err,
         };

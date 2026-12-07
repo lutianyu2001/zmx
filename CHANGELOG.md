@@ -12,6 +12,7 @@ Use spec: https://common-changelog.org/
 - `zmx list` reports the process in the foreground of each session as `fg=<name>`
 - Attached terminals are told again, through the `zmx_foreground` user variable, when the session's foreground process changes
 - Attaching replays the program status reports (OSC 7501) that the session's programs sent while the terminal was not attached
+- Attaching reports the terminal's own client id as the `zmx_client` user variable; `zmx attach <other>` inside a session with `ZMX_CLIENT=<id>` switches that client, leader or not, where without it the leader switches
 
 ### Fixed
 
