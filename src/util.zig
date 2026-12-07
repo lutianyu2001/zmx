@@ -324,16 +324,34 @@ fn writeUserVar(writer: *std.Io.Writer, name: []const u8, value: []const u8) !vo
     try writer.writeAll("\x07");
 }
 
-/// Tell the terminal which session it is now showing and what is running in
-/// it. A snapshot restores what the screen looks like, but nothing in it says
-/// that the program behind it is, say, a shell or an editor.
+/// Tell the terminal which session it is now showing, what is running in it
+/// and which client of the session it is. A snapshot restores what the screen
+/// looks like, but nothing in it says that the program behind it is, say, a
+/// shell or an editor. The client id lets the terminal ask for this client
+/// alone to be switched to another session (`ZMX_CLIENT`).
 pub fn writeSessionInfo(
     writer: *std.Io.Writer,
     session_name: []const u8,
     foreground: ?[]const u8,
+    client_id: ?u32,
 ) !void {
     try writeUserVar(writer, "zmx_session", session_name);
     if (foreground) |name| try writeForeground(writer, name);
+    if (client_id) |id| {
+        var buf: [10]u8 = undefined;
+        const digits = std.fmt.bufPrint(&buf, "{d}", .{id}) catch unreachable;
+        try writeUserVar(writer, "zmx_client", digits);
+    }
+}
+
+/// The client id and session name of a `SwitchClient` payload, or null when
+/// it is malformed.
+pub fn parseSwitchClient(payload: []const u8) ?struct { id: u32, session_name: []const u8 } {
+    const newline = std.mem.indexOfScalar(u8, payload, '\n') orelse return null;
+    const id = std.fmt.parseInt(u32, payload[0..newline], 10) catch return null;
+    const session_name = payload[newline + 1 ..];
+    if (session_name.len == 0) return null;
+    return .{ .id = id, .session_name = session_name };
 }
 
 /// Tell the terminal what the session it is showing now runs.
@@ -444,7 +462,7 @@ pub fn rewritePromptRedraw(alloc: std.mem.Allocator, data: []const u8) ?[]const 
 test "writeSessionInfo: session and foreground as base64 user variables" {
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    try writeSessionInfo(&output.writer, "dev", "claude");
+    try writeSessionInfo(&output.writer, "dev", "claude", null);
     try testing.expectEqualStrings(
         "\x1b]1337;SetUserVar=zmx_session=ZGV2\x07" ++
             "\x1b]1337;SetUserVar=zmx_foreground=Y2xhdWRl\x07",
@@ -455,7 +473,7 @@ test "writeSessionInfo: session and foreground as base64 user variables" {
 test "writeSessionInfo: unknown foreground leaves the variable out" {
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    try writeSessionInfo(&output.writer, "dev", null);
+    try writeSessionInfo(&output.writer, "dev", null, null);
     try testing.expectEqualStrings("\x1b]1337;SetUserVar=zmx_session=ZGV2\x07", output.written());
 }
 
@@ -1529,4 +1547,24 @@ test "stripAnsi: UTF-8 bytes do not start escape sequences" {
     const result = try stripAnsi(alloc, "Ýmir\nline two\n");
     defer alloc.free(result);
     try testing.expectEqualStrings("Ýmir\nline two\n", result);
+}
+
+test "writeSessionInfo: a client id is reported as zmx_client" {
+    var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer output.deinit();
+    try writeSessionInfo(&output.writer, "dev", null, 7);
+    try std.testing.expectEqualStrings(
+        "\x1b]1337;SetUserVar=zmx_session=ZGV2\x07" ++
+            "\x1b]1337;SetUserVar=zmx_client=Nw==\x07",
+        output.written(),
+    );
+}
+
+test "parseSwitchClient: reads the id and the session name" {
+    const parsed = parseSwitchClient("12\nwork").?;
+    try std.testing.expectEqual(@as(u32, 12), parsed.id);
+    try std.testing.expectEqualStrings("work", parsed.session_name);
+    try std.testing.expect(parseSwitchClient("work") == null);
+    try std.testing.expect(parseSwitchClient("x\nwork") == null);
+    try std.testing.expect(parseSwitchClient("3\n") == null);
 }

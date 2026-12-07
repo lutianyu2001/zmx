@@ -518,6 +518,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                         .Output => try daemon.handleOutput(gpa, msg.payload, &term, &vt_stream),
                         .Init => try daemon.handleInit(gpa, client, pty_fd, &term, msg.payload),
                         .Switch => try daemon.handleSwitch(gpa, msg.payload),
+                        .SwitchClient => daemon.handleSwitchClient(gpa, msg.payload),
                         .Resize => try daemon.handleResize(gpa, client, pty_fd, &term, msg.payload),
                         .Detach => {
                             daemon.handleDetach(gpa, client, i);
@@ -604,6 +605,9 @@ pub const Client = struct {
     socket_fd: i32,
     has_pending_output: bool = false,
     is_terminal: bool = false, // sent .Init (a `zmx attach`), not a run/send/tail client
+    /// The id the daemon gave this terminal on .Init and reported to it as
+    /// `zmx_client`; 0 for a client that never sent .Init.
+    id: u32 = 0,
     read_buf: ipc.SocketBuffer,
     write_buf: std.ArrayList(u8),
     env_str: ?[]u8 = null,
@@ -672,6 +676,8 @@ pub const Daemon = struct {
     program_status: status.Records = .{},
     status_scanner: status.Scanner = .{},
     clients: std.ArrayList(*Client) = .empty,
+    /// The id the next terminal to attach gets.
+    next_client_id: u32 = 1,
     labels: std.StringHashMapUnmanaged([]u8) = .empty,
     // This control which client is the leader.  The leader controls terminal state and
     // cols/rows of session.
@@ -1060,34 +1066,55 @@ pub const Daemon = struct {
     pub fn handleSwitch(self: *Daemon, gpa: std.mem.Allocator, session_name: []const u8) !void {
         for (self.clients.items) |client| {
             if (self.leader_client_fd == client.socket_fd) {
-                // Include the daemon's current cwd so the new session can start
-                // in the right directory. A remote cwd is left out: it names no
-                // directory here, so the new session is better off with the
-                // attaching client's own cwd than with a path it cannot enter.
-                if (self.cwd.len > 0 and self.cwd_path.len > 0) {
-                    var payload = gpa.alloc(u8, session_name.len + 1 + self.cwd.len) catch return;
-                    defer gpa.free(payload);
-                    @memcpy(payload[0..session_name.len], session_name);
-                    payload[session_name.len] = '\n';
-                    @memcpy(payload[session_name.len + 1 ..], self.cwd);
-                    ipc.appendMessage(gpa, &client.write_buf, .Switch, payload) catch |err| {
-                        std.log.warn(
-                            "failed to buffer terminal state for client err={s}",
-                            .{@errorName(err)},
-                        );
-                    };
-                } else {
-                    ipc.appendMessage(gpa, &client.write_buf, .Switch, session_name) catch |err| {
-                        std.log.warn(
-                            "failed to buffer terminal state for client err={s}",
-                            .{@errorName(err)},
-                        );
-                    };
-                }
-                client.has_pending_output = true;
+                self.queueSwitch(gpa, client, session_name);
                 return;
             }
         }
+    }
+
+    /// Switch the terminal with the id in the payload, leader or not, to
+    /// another session. A client that has gone is not stood in for by another.
+    pub fn handleSwitchClient(self: *Daemon, gpa: std.mem.Allocator, payload: []const u8) void {
+        const request = util.parseSwitchClient(payload) orelse {
+            std.log.warn("malformed switch client request", .{});
+            return;
+        };
+        for (self.clients.items) |client| {
+            if (client.is_terminal and client.id == request.id) {
+                self.queueSwitch(gpa, client, request.session_name);
+                return;
+            }
+        }
+        std.log.info("no client {d} to switch", .{request.id});
+    }
+
+    /// Tell `client` to leave this session for `session_name`.
+    fn queueSwitch(self: *Daemon, gpa: std.mem.Allocator, client: *Client, session_name: []const u8) void {
+        // Include the daemon's current cwd so the new session can start
+        // in the right directory. A remote cwd is left out: it names no
+        // directory here, so the new session is better off with the
+        // attaching client's own cwd than with a path it cannot enter.
+        if (self.cwd.len > 0 and self.cwd_path.len > 0) {
+            var payload = gpa.alloc(u8, session_name.len + 1 + self.cwd.len) catch return;
+            defer gpa.free(payload);
+            @memcpy(payload[0..session_name.len], session_name);
+            payload[session_name.len] = '\n';
+            @memcpy(payload[session_name.len + 1 ..], self.cwd);
+            ipc.appendMessage(gpa, &client.write_buf, .Switch, payload) catch |err| {
+                std.log.warn(
+                    "failed to buffer terminal state for client err={s}",
+                    .{@errorName(err)},
+                );
+            };
+        } else {
+            ipc.appendMessage(gpa, &client.write_buf, .Switch, session_name) catch |err| {
+                std.log.warn(
+                    "failed to buffer terminal state for client err={s}",
+                    .{@errorName(err)},
+                );
+            };
+        }
+        client.has_pending_output = true;
     }
 
     /// Queue the session name and foreground process for a client's terminal.
@@ -1097,7 +1124,7 @@ pub const Daemon = struct {
 
         var info: std.Io.Writer.Allocating = .init(gpa);
         defer info.deinit();
-        util.writeSessionInfo(&info.writer, self.session_name, foreground) catch |err| {
+        util.writeSessionInfo(&info.writer, self.session_name, foreground, if (client.id > 0) client.id else null) catch |err| {
             std.log.warn("failed to format session info err={s}", .{@errorName(err)});
             return;
         };
@@ -1214,6 +1241,11 @@ pub const Daemon = struct {
             }
         }
 
+        if (client.id == 0) {
+            client.id = self.next_client_id;
+            self.next_client_id +%= 1;
+            if (self.next_client_id == 0) self.next_client_id = 1;
+        }
         self.queueSessionInfo(gpa, client, pty_fd);
         self.queueProgramStatus(gpa, client);
 
