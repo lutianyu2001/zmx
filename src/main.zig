@@ -613,6 +613,9 @@ fn help(io: std.Io) !void {
         \\  TMPDIR               Socket directory (priority 3)
         \\  ZMX_SESSION          Session name (injected automatically; makes attach
         \\                       switch this session)
+        \\  ZMX_CLIENT           Client id, reported to its terminal as the zmx_client user
+        \\                       variable; with ZMX_SESSION, attach switches that client
+        \\                       instead of the session's leader
         \\  ZMX_SESSION_PREFIX   Prefix added to all session names
         \\  ZMX_TRACK_ENV        Comma-separated list of environment variables to track
         \\                       from attaching clients

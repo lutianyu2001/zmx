@@ -121,3 +121,9 @@ switch_client() {
 
   kill %1 2>/dev/null || true
 }
+
+@test "switch: help lists ZMX_CLIENT, which callers look for" {
+  run "$ZMX" help < /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ZMX_CLIENT"* ]]
+}
