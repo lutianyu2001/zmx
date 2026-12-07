@@ -33,17 +33,18 @@ pub const Tag = enum(u8) {
     Capture = 22,
     /// Subscribe to live PTY `.Output` and `.TaskComplete` broadcasts (`zmx tail`).
     Tail = 23,
-    // The fork's own messages start at 200, apart from upstream's, which
-    // count up from 0: an upstream release adding one takes the next number.
+    // The fork's own messages count down from 254, as far from upstream's,
+    // which count up from 0, as one byte allows: an upstream release adding
+    // one takes the next number up.
     /// Ask for the name of the process in the foreground of the session's
     /// PTY. The daemon answers with `ForegroundData`.
-    ForegroundGet = 200,
+    ForegroundGet = 254,
     /// The foreground process's name; empty when the daemon can't tell.
-    ForegroundData = 201,
+    ForegroundData = 253,
     /// Ask the daemon to switch one attached terminal, named by the id the
     /// daemon reported to it as `zmx_client`, to another session. Payload:
     /// "<id>\n<session name>". Unlike `Switch`, it does not go to the leader.
-    SwitchClient = 202,
+    SwitchClient = 252,
     Unsupported = 255,
     // Non-exhaustive: this enum comes off the wire via bytesToValue and
     // @enumFromInt, so out-of-range values are representable
@@ -377,15 +378,15 @@ test "Info wire size is frozen" {
 
 test "Tag wire values are frozen" {
     inline for (.{
-        .{ Tag.Input, 0 },           .{ Tag.Output, 1 },           .{ Tag.Resize, 2 },
-        .{ Tag.Detach, 3 },          .{ Tag.DetachAll, 4 },        .{ Tag.Kill, 5 },
-        .{ Tag.Info, 6 },            .{ Tag.Init, 7 },             .{ Tag.History, 8 },
-        .{ Tag.Run, 9 },             .{ Tag.Ack, 10 },             .{ Tag.Switch, 11 },
-        .{ Tag.Write, 12 },          .{ Tag.TaskComplete, 13 },    .{ Tag.LabelGet, 14 },
-        .{ Tag.LabelSet, 15 },       .{ Tag.LabelClear, 16 },      .{ Tag.LabelData, 17 },
-        .{ Tag.Send, 18 },           .{ Tag.EnvGet, 19 },          .{ Tag.EnvSet, 20 },
-        .{ Tag.EnvData, 21 },        .{ Tag.Capture, 22 },         .{ Tag.Tail, 23 },
-        .{ Tag.ForegroundGet, 200 }, .{ Tag.ForegroundData, 201 }, .{ Tag.SwitchClient, 202 },
+        .{ Tag.Input, 0 },          .{ Tag.Output, 1 },           .{ Tag.Resize, 2 },
+        .{ Tag.Detach, 3 },         .{ Tag.DetachAll, 4 },        .{ Tag.Kill, 5 },
+        .{ Tag.Info, 6 },           .{ Tag.Init, 7 },             .{ Tag.History, 8 },
+        .{ Tag.Run, 9 },            .{ Tag.Ack, 10 },             .{ Tag.Switch, 11 },
+        .{ Tag.Write, 12 },         .{ Tag.TaskComplete, 13 },    .{ Tag.LabelGet, 14 },
+        .{ Tag.LabelSet, 15 },      .{ Tag.LabelClear, 16 },      .{ Tag.LabelData, 17 },
+        .{ Tag.Send, 18 },          .{ Tag.EnvGet, 19 },          .{ Tag.EnvSet, 20 },
+        .{ Tag.EnvData, 21 },       .{ Tag.Capture, 22 },         .{ Tag.Tail, 23 },
+        .{ Tag.SwitchClient, 252 }, .{ Tag.ForegroundData, 253 }, .{ Tag.ForegroundGet, 254 },
         .{ Tag.Unsupported, 255 },
     }) |p| try std.testing.expectEqual(@as(u8, p[1]), @backingInt(p[0]));
 }
