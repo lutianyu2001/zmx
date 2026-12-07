@@ -69,6 +69,7 @@ fn mainImpl(init: std.process.Init) !void {
         return list(gpa, io, &cfg, false);
     };
 
+    const create_only = std.mem.eql(u8, cmd, "create") or std.mem.eql(u8, cmd, "new");
     if (std.mem.eql(u8, cmd, "version") or std.mem.eql(u8, cmd, "v") or std.mem.eql(u8, cmd, "-v") or std.mem.eql(u8, cmd, "--version")) {
         return printVersion(io, &cfg);
     } else if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "h") or std.mem.eql(u8, cmd, "-h")) {
@@ -159,14 +160,14 @@ fn mainImpl(init: std.process.Init) !void {
         const sesh = try socket.getSeshName(gpa, raw_name);
         defer gpa.free(sesh);
         return history(gpa, io, &cfg, sesh, format, scrollback_rows);
-    } else if (std.mem.eql(u8, cmd, "attach") or std.mem.eql(u8, cmd, "a")) {
-        var attach_args: std.ArrayList([]const u8) = .empty;
-        defer attach_args.deinit(gpa);
+    } else if (create_only or std.mem.eql(u8, cmd, "attach") or std.mem.eql(u8, cmd, "a")) {
+        var session_args: std.ArrayList([]const u8) = .empty;
+        defer session_args.deinit(gpa);
         while (args.next()) |arg| {
-            try attach_args.append(gpa, arg);
+            try session_args.append(gpa, arg);
         }
 
-        const parsed = parseAttachArgs(attach_args.items);
+        const parsed = parseAttachArgs(session_args.items);
         if (parsed.want_help) {
             return help(io);
         }
@@ -178,13 +179,27 @@ fn mainImpl(init: std.process.Init) !void {
         if (parsed.labels) |kvs| assertLabels(io, kvs);
 
         var command: ?[][]const u8 = null;
-        if (parsed.command_start < attach_args.items.len) {
-            command = attach_args.items[parsed.command_start..];
+        if (parsed.command_start < session_args.items.len) {
+            command = session_args.items[parsed.command_start..];
         }
 
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
         const cwd_len = std.process.currentPath(io, &cwd_buf) catch 0;
         const cwd = cwd_buf[0..cwd_len];
+
+        if (create_only) {
+            const created = zmx.create(gpa, io, parsed.session_name, .{
+                .command = command,
+                .cwd = cwd,
+                .shell = shell_env,
+                .labels = parsed.labels,
+            }) catch |err| switch (err) {
+                error.SessionNameRequired => return printError(io, "session name required", .{}),
+                else => return printError(io, "cannot create session \"{s}\": {s}", .{ parsed.session_name, @errorName(err) }),
+            };
+            if (!created) return printError(io, "session \"{s}\" already exists", .{parsed.session_name});
+            return;
+        }
 
         const env_keys = lib_posix.getenv("ZMX_TRACK_ENV") orelse cfg.tracked_envs;
         const env_str = try getTrackedEnvStr(gpa, env_keys, init.environ_map);
@@ -211,10 +226,13 @@ fn mainImpl(init: std.process.Init) !void {
         var cmd_args_raw: std.ArrayList([]const u8) = .empty;
         defer cmd_args_raw.deinit(gpa);
         var detached = false;
+        var vt = false;
         while (args.next()) |arg| {
             // Once the command has started, -d belongs to the command.
             if (cmd_args_raw.items.len == 0 and std.mem.startsWith(u8, arg, "-d")) {
                 detached = true;
+            } else if (cmd_args_raw.items.len == 0 and std.mem.eql(u8, arg, "--vt")) {
+                vt = true;
             } else {
                 try cmd_args_raw.append(gpa, arg);
             }
@@ -252,6 +270,7 @@ fn mainImpl(init: std.process.Init) !void {
 
         const exit_code = zmx.run(gpa, io, session_name, cmd_args_raw.items, .{
             .detached = detached,
+            .vt = vt,
             .cwd = cwd,
             .shell = shell_env,
             .stdin_bytes = stdin_bytes,
@@ -456,8 +475,9 @@ fn help(io: std.Io) !void {
         \\Usage: zmx <command> [args...]
         \\
         \\Commands:
+        \\  create|new [--labels kv] <name> [command...]               Create a session without attaching
         \\  [a]ttach [--labels kv] [--min-window] <name> [command...]  Attach to session, creating if needed
-        \\  [r]un <name> [-d] [command...]                             Send command without attaching
+        \\  [r]un <name> [-d] [--vt] [command...]                      Send command without attaching
         \\  [s]end <name> <text...>                                    Send raw input to session PTY
         \\  [p]rint <name> <text...>                                   Inject text into session display
         \\  [wr]ite <name> <file_path>                                 Write stdin to file_path through the session
@@ -475,7 +495,7 @@ fn help(io: std.Io) !void {
         \\  [v]ersion                                                  Show version and metadata (socket dir, log dir)
         \\  [h]elp                                                     Show this help
         \\
-        \\Attach:
+        \\Create and attach:
         \\  This will spawn a login $SHELL with a PTY.  You can provide a
         \\  command instead of creating a shell.
         \\
@@ -489,6 +509,7 @@ fn help(io: std.Io) !void {
         \\  change it.
         \\
         \\  Examples:
+        \\    zmx create dev
         \\    zmx attach dev
         \\    zmx attach dev vim
         \\    zmx attach --labels "project=api role=worker" build
@@ -511,20 +532,17 @@ fn help(io: std.Io) !void {
         \\  Commands run inside a PTY using bash
         \\  Commands are passed as-is: do not wrap in quotes.
         \\  Commands run sequentially: do not send multiple in parallel.
-        \\  Stdin is redirected from /dev/null to prevent interactive programs
-        \\  (pagers, editors, prompts) from blocking. Use `zmx send` for
-        \\  commands that need user input, or pipe data directly:
-        \\    echo "data" | zmx run dev cat
+        \\  If no command-line arguments are specified, zmx reads from stdin.
         \\
         \\  `-d` will detach from the calling terminal. Use `wait` to track
         \\  its status.
+        \\  `--vt` preserves terminal escape sequences in the output.
         \\
         \\  Examples:
         \\    zmx run dev ls
         \\    zmx run dev zig build
         \\    zmx run dev grep -r TODO src
-        \\    zmx run dev git log --oneline          # pager won't block
-        \\    echo "hello" | zmx run dev cat         # piped stdin still works
+        \\    zmx run dev git --no-pager log --oneline
         \\
         \\    # heredoc
         \\    printf "cat << 'EOF'\r\nHello $USER\r\nToday is $(date).\r\nEOF" | zmx run dev
@@ -562,8 +580,7 @@ fn help(io: std.Io) !void {
         \\Write:
         \\  Writes stdin to file_path inside the session. Works over SSH.
         \\  file_path can be absolute or relative to the session shell's cwd.
-        \\  Requires base64 and printf in the remote environment.
-        \\  Large files are chunked automatically (~48KB per chunk).
+        \\  Requires sh, stty, head and base64 in the remote environment.
         \\  File path must not contain single quotes.
         \\
         \\  Examples:
@@ -1145,7 +1162,7 @@ const AttachArgs = struct {
     missing_labels_value: bool = false,
 };
 
-/// Parses the arguments that follow `zmx attach`. Flags are only recognized
+/// Parses the arguments that follow `zmx attach` or `zmx create`. Flags are only recognized
 /// before the session name, so everything after it stays part of the command
 /// handed to the session.
 fn parseAttachArgs(argv: []const []const u8) AttachArgs {
