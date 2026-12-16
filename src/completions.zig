@@ -35,7 +35,7 @@ const bash_completions =
     \\  cur="${COMP_WORDS[COMP_CWORD]}"
     \\  prev="${COMP_WORDS[COMP_CWORD-1]}"
     \\
-    \\  local commands="create attach run send print write detach list kill history get set clear print-env wait tail completions version help"
+    \\  local commands="create attach run send print write detach list kill history get set clear print-env wait tail adopt completions version help"
     \\
     \\  if [[ $COMP_CWORD -eq 1 ]]; then
     \\    COMPREPLY=($(compgen -W "$commands" -- "$cur"))
@@ -93,6 +93,7 @@ const zsh_completions =
     \\        'history:Output session scrollback'
     \\        'wait:Wait for session tasks to complete'
     \\        'tail:Follow session output'
+    \\        'adopt:Move a running terminal into a new session'
     \\        'completions:Shell completion scripts'
     \\        'get:Get session labels'
     \\        'set:Set session labels'
@@ -160,6 +161,7 @@ const fish_completions =
     \\complete -c zmx -n "__fish_is_nth_token 1" -a history -d 'Output session scrollback'
     \\complete -c zmx -n "__fish_is_nth_token 1" -a wait -d 'Wait for session tasks to complete'
     \\complete -c zmx -n "__fish_is_nth_token 1" -a tail -d 'Follow session output'
+    \\complete -c zmx -n "__fish_is_nth_token 1" -a adopt -d 'Move a running terminal into a new session'
     \\complete -c zmx -n "__fish_is_nth_token 1" -a completions -d 'Shell completions (bash, zsh, fish, nu, yash)'
     \\complete -c zmx -n "__fish_is_nth_token 1" -a version -d 'Show version'
     \\complete -c zmx -n "__fish_is_nth_token 1" -a get -d 'Get session labels'
@@ -244,6 +246,7 @@ const nu_completions =
     \\export extern "zmx history" [name: string@"nu-complete zmx sessions", --vt, --html, --screen, --scrollback: int]
     \\export extern "zmx wait" [...sessions: string@"nu-complete zmx sessions"]
     \\export extern "zmx tail" [...sessions: string@"nu-complete zmx sessions"]
+    \\export extern "zmx adopt" [-d, name: string, pid: int]
     \\export extern "zmx version" []
     \\export extern "completions" [shell: string@"nu-complete zmx complete"]
     \\export extern "zmx get" [
@@ -357,6 +360,7 @@ const yash_completions =
     \\    complete -P "$PREFIX" -D "Output session scrollback" history hi
     \\    complete -P "$PREFIX" -D "Wait for session tasks to complete" wait w
     \\    complete -P "$PREFIX" -D "Follow session output" tail t
+    \\    complete -P "$PREFIX" -D "Move a running terminal into a new session" adopt
     \\    complete -P "$PREFIX" -D "Shell completion scripts" completions c
     \\    complete -P "$PREFIX" -D "Show version" version v
     \\    complete -P "$PREFIX" -D "Show help message" help h

@@ -134,6 +134,36 @@ pub fn spawnPty(sesh_name: []const u8, cmd: Cmd, size: ipc.Resize) !PtyInfo {
     };
 }
 
+/// adoptPty takes a PTY that another program opened and hands over by its
+/// master fd, with the processes already running on it, in place of the one
+/// spawnPty would make. The session's pid is the leader of the session on the
+/// PTY, which `zmx kill` signals as it signals the shell it spawned.
+pub fn adoptPty(master_fd: c_int) !PtyInfo {
+    // ptsname() names the slave of a master and fails on any other fd.
+    if (cross.ptsname(master_fd) == null) return error.NotPtyMaster;
+
+    const sid: lib_posix.pid_t = sid: {
+        // Linux answers TIOCGSID on the master with the session on its slave.
+        if (@hasDecl(cross, "TIOCGSID")) {
+            var sid: lib_posix.pid_t = 0;
+            if (cross.ioctl(master_fd, cross.TIOCGSID, &sid) == 0 and sid > 0) break :sid sid;
+        }
+        var pgrp: lib_posix.pid_t = 0;
+        if (cross.ioctl(master_fd, cross.TIOCGPGRP, &pgrp) != 0 or pgrp <= 0) return error.NoProcessOnPty;
+        const sid = cross.getsid(pgrp);
+        if (sid <= 0) return error.NoProcessOnPty;
+        break :sid sid;
+    };
+
+    const flags = try lib_posix.fcntl(master_fd, lib_posix.F.GETFL, 0);
+    _ = try lib_posix.fcntl(master_fd, lib_posix.F.SETFL, flags | lib_posix.O_NONBLOCK);
+
+    return .{
+        .master_fd = master_fd,
+        .pid = sid,
+    };
+}
+
 /// daemonize is the first fork in a double-fork technique to create a
 /// completely disconnected session (container of process groups).
 ///
@@ -177,7 +207,10 @@ pub fn spawnPty(sesh_name: []const u8, cmd: Cmd, size: ipc.Resize) !PtyInfo {
 ///                 ✝          │ PID≠SID → can't get a tty
 ///                            ▼
 ///                          DAEMON ✓
-pub fn daemonize(sesh_name: []const u8, cmd: Cmd, keep_fds_open: []i32) !PtyInfo {
+///
+/// With `adopted`, the daemon serves that PTY (see adoptPty) and spawns none;
+/// its master fd must be in `keep_fds_open`.
+pub fn daemonize(sesh_name: []const u8, cmd: Cmd, keep_fds_open: []i32, adopted: ?PtyInfo) !PtyInfo {
     // creates the daemon
     const pid = try lib_posix.fork();
     assert(pid != -1);
@@ -245,5 +278,6 @@ pub fn daemonize(sesh_name: []const u8, cmd: Cmd, keep_fds_open: []i32) !PtyInfo
         }
     }
 
+    if (adopted) |pty| return pty;
     return spawnPty(sesh_name, cmd, term_size);
 }

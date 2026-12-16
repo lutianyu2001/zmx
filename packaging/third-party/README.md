@@ -1,7 +1,7 @@
 # Third-party licenses
 
-The zmx binary is statically linked. These are the license texts of the code compiled into it, which `zig build
-release` puts into every release archive next to zmx's own `LICENSE`.
+The zmx and zmx-adopt binaries are statically linked. These are the license texts of the code compiled into them,
+which `zig build release` puts into every release archive next to zmx's own `LICENSE`.
 
 | Directory  | Project                                                         | Version                          | License                                  |
 | ---------- | --------------------------------------------------------------- | -------------------------------- | ---------------------------------------- |
@@ -12,6 +12,7 @@ release` puts into every release archive next to zmx's own `LICENSE`.
 | `wuffs/`   | [Wuffs](https://github.com/google/wuffs)                        | `7411f48` (pinned by Ghostty)    | Apache-2.0 and MIT                       |
 | `zig/`     | [Zig](https://codeberg.org/ziglang/zig) standard library and compiler-rt | 0.17.0                  | MIT                                      |
 | `musl/`    | [musl](https://musl.libc.org/), shipped with Zig (Linux builds) | as in Zig 0.17.0                 | MIT                                      |
+| `reptyr/`  | [reptyr](https://github.com/nelhage/reptyr), in zmx-adopt (Linux builds) | 0.10.0 (see `build.zig.zon`) | MIT                                |
 
 translate-c, also in `build.zig.zon`, only runs at build time and leaves no code in the binary.
 

@@ -96,6 +96,7 @@ Commands:
   [w]ait <name>...                                         Wait for session tasks to complete
   [t]ail <name>...                                         Follow session output
   [c]ompletions <shell>                                    Shell completions (bash, zsh, fish, nu, yash)
+  adopt [-d] <name> <pid>                                  Move the terminal <pid> runs in into a new session
   [v]ersion                                                Show version and metadata (socket dir, log dir)
   [h]elp                                                   Show this help
 ```

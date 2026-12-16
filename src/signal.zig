@@ -47,6 +47,17 @@ pub fn ignoreSigpipe() void {
     lib_posix.sigaction(lib_posix.SIG.PIPE, &act, null);
 }
 
+/// Undo ignoreSigpipe before an exec: an ignored signal stays ignored in the
+/// new program.
+pub fn restoreSigpipe() void {
+    const act: lib_posix.Sigaction = .{
+        .handler = .{ .handler = lib_posix.SIG.DFL },
+        .mask = lib_posix.sigemptyset(),
+        .flags = 0,
+    };
+    lib_posix.sigaction(lib_posix.SIG.PIPE, &act, null);
+}
+
 pub fn openSignalPipe() !void {
     sig_pipe = try lib_posix.pipe2(.{ .CLOEXEC = true, .NONBLOCK = true });
 }

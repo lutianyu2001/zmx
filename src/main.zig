@@ -173,6 +173,9 @@ fn mainImpl(init: std.process.Init) !void {
         if (parsed.missing_labels_value) {
             return printError(io, "--labels requires \"key=value ...\"", .{});
         }
+        if (parsed.bad_pty_fd) {
+            return printError(io, "--pty-fd requires a file descriptor number", .{});
+        }
         // Before ensureSession, so a rejected label does not leave a session
         // behind that the caller never asked for.
         if (parsed.labels) |kvs| assertLabels(io, kvs);
@@ -180,6 +183,9 @@ fn mainImpl(init: std.process.Init) !void {
         var command: ?[][]const u8 = null;
         if (parsed.command_start < session_args.items.len) {
             command = session_args.items[parsed.command_start..];
+        }
+        if (parsed.pty_fd != null and command != null) {
+            return printError(io, "--pty-fd takes no command: the PTY already runs one", .{});
         }
 
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -192,8 +198,10 @@ fn mainImpl(init: std.process.Init) !void {
                 .cwd = cwd,
                 .shell = shell_env,
                 .labels = parsed.labels,
+                .pty_fd = parsed.pty_fd,
             }) catch |err| switch (err) {
                 error.SessionNameRequired => return printError(io, "session name required", .{}),
+                error.NotPtyMaster, error.NoProcessOnPty => return printPtyFdError(io, err, parsed.pty_fd.?),
                 else => return printError(io, "cannot create session \"{s}\": {s}", .{ parsed.session_name, @errorName(err) }),
             };
             if (!created) return printError(io, "session \"{s}\" already exists", .{parsed.session_name});
@@ -211,8 +219,11 @@ fn mainImpl(init: std.process.Init) !void {
             .labels = parsed.labels,
             .tracked_env = env_str,
             .min_window_size = parsed.min_window_size,
+            .pty_fd = parsed.pty_fd,
         }) catch |err| switch (err) {
             error.Sighup, error.Sigint, error.Sigterm => return err,
+            error.NotPtyMaster, error.NoProcessOnPty => return printPtyFdError(io, err, parsed.pty_fd.?),
+            error.SessionExists => return printError(io, "session \"{s}\" already exists", .{parsed.session_name}),
             else => return printError(io, "cannot connect to session \"{s}\": {s}", .{ parsed.session_name, @errorName(err) }),
         };
         return;
@@ -463,8 +474,40 @@ fn mainImpl(init: std.process.Init) !void {
         defer gpa.free(sesh);
         return envGet(gpa, io, &cfg, sesh, single_kv, shell_mode);
     } else {
-        return printError(io, "unknown command \"{s}\"", .{cmd});
+        var rest: std.ArrayList([]const u8) = .empty;
+        defer rest.deinit(gpa);
+        while (args.next()) |arg| try rest.append(gpa, arg);
+        return runExternal(gpa, io, cmd, rest.items);
     }
+}
+
+fn printPtyFdError(io: std.Io, err: anyerror, fd: i32) noreturn {
+    return switch (err) {
+        error.NotPtyMaster => printError(io, "fd {d} is not the master of a PTY", .{fd}),
+        else => printError(io, "no process runs on the PTY of fd {d}", .{fd}),
+    };
+}
+
+/// Runs `zmx-<cmd>` from PATH for a command zmx itself does not have, as git
+/// runs `git-<cmd>`, so that a command such as `zmx adopt` can live in a
+/// program of its own.
+fn runExternal(gpa: std.mem.Allocator, io: std.Io, cmd: []const u8, rest: []const []const u8) !void {
+    const plain = cmd.len > 0 and cmd[0] != '-' and std.mem.indexOfScalar(u8, cmd, '/') == null;
+    if (!plain) return printError(io, "unknown command \"{s}\"", .{cmd});
+
+    const file = try std.fmt.allocPrintSentinel(gpa, "zmx-{s}", .{cmd}, 0);
+    const argv = try gpa.allocSentinel(?[*:0]const u8, rest.len + 1, null);
+    argv[0] = file.ptr;
+    for (rest, 1..) |arg, i| argv[i] = (try gpa.dupeSentinel(u8, arg, 0)).ptr;
+
+    // main() ignores SIGPIPE, which would survive the exec.
+    signal.restoreSigpipe();
+    const err = lib_posix.execvpeZ(file.ptr, argv.ptr, std.c.environ);
+    signal.ignoreSigpipe();
+    return switch (err) {
+        error.FileNotFound => printError(io, "unknown command \"{s}\"", .{cmd}),
+        else => printError(io, "cannot run {s}: {s}", .{ file, @errorName(err) }),
+    };
 }
 
 fn help(io: std.Io) !void {
@@ -491,6 +534,7 @@ fn help(io: std.Io) !void {
         \\  [w]ait <name>...                                           Wait for session tasks to complete
         \\  [t]ail <name>...                                           Follow session output
         \\  [c]ompletions <shell>                                      Shell completions (bash, zsh, fish, nu, yash)
+        \\  adopt [-d] <name> <pid>                                    Move the terminal <pid> runs in into a new session
         \\  [v]ersion                                                  Show version and metadata (socket dir, log dir)
         \\  [h]elp                                                     Show this help
         \\
@@ -506,6 +550,11 @@ fn help(io: std.Io) !void {
         \\  rows among the attached clients instead of following the last active
         \\  one. It is fixed when the session is created; later attaches cannot
         \\  change it.
+        \\
+        \\  --pty-fd N creates the session on a PTY that is already running,
+        \\  whose master the calling program passes as file descriptor N, instead
+        \\  of spawning a shell. It is meant for other programs: `zmx adopt` uses
+        \\  it.
         \\
         \\  Examples:
         \\    zmx create dev
@@ -1159,6 +1208,10 @@ const AttachArgs = struct {
     min_window_size: bool = false,
     /// `--labels` was given with nothing to apply.
     missing_labels_value: bool = false,
+    /// `--pty-fd N`: take over the PTY whose master is fd N.
+    pty_fd: ?i32 = null,
+    /// `--pty-fd` was given without a file descriptor number.
+    bad_pty_fd: bool = false,
 };
 
 /// Parses the arguments that follow `zmx attach` or `zmx create`. Flags are only recognized
@@ -1166,6 +1219,7 @@ const AttachArgs = struct {
 /// handed to the session.
 fn parseAttachArgs(argv: []const []const u8) AttachArgs {
     const labels_flag = "--labels";
+    const pty_fd_flag = "--pty-fd";
     var parsed: AttachArgs = .{};
     var i: usize = 0;
     while (i < argv.len) : (i += 1) {
@@ -1180,6 +1234,20 @@ fn parseAttachArgs(argv: []const []const u8) AttachArgs {
         }
         if (std.mem.startsWith(u8, arg, labels_flag ++ "=")) {
             parsed.labels = arg[labels_flag.len + 1 ..];
+            continue;
+        }
+        if (std.mem.eql(u8, arg, pty_fd_flag) or std.mem.startsWith(u8, arg, pty_fd_flag ++ "=")) {
+            const value = if (arg.len > pty_fd_flag.len) arg[pty_fd_flag.len + 1 ..] else blk: {
+                if (i + 1 >= argv.len) break :blk "";
+                i += 1;
+                break :blk argv[i];
+            };
+            parsed.pty_fd = std.fmt.parseInt(i32, value, 10) catch null;
+            if (parsed.pty_fd == null or parsed.pty_fd.? < 0) {
+                parsed.bad_pty_fd = true;
+                parsed.command_start = argv.len;
+                return parsed;
+            }
             continue;
         }
         if (std.mem.eql(u8, arg, labels_flag)) {
