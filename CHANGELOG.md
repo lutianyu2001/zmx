@@ -17,6 +17,9 @@ Use spec: https://common-changelog.org/
 - Attached terminals are told again, through the `zmx_foreground` user variable, when the session's foreground process changes
 - Attaching replays the program status reports (OSC 7501) that the session's programs sent while the terminal was not attached
 - Attaching reports the terminal's own client id as the `zmx_client` user variable; `zmx attach <other>` inside a session with `ZMX_CLIENT=<id>` switches that client, leader or not, where without it the leader switches
+- `zmx adopt <name> <pid>` moves a terminal that is already running, with its processes, into a new session (Linux; the `zmx-adopt` program, built on reptyr, which Linux release archives carry)
+- `zmx create --pty-fd <N>` and `zmx attach --pty-fd <N>` serve a PTY whose master the calling program passes as file descriptor `N`, with the processes already on it
+- A command zmx does not know runs `zmx-<command>` from `PATH`
 
 ### Fixed
 

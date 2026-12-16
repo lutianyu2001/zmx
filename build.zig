@@ -12,6 +12,40 @@ const macos_targets: []const std.Target.Query = &.{
     .{ .cpu_arch = .aarch64, .os_tag = .macos },
 };
 
+/// zmx-adopt, which `zmx adopt` runs: reptyr's code to take a terminal over,
+/// and the program around it. Linux only, as that code is. Null until the
+/// lazy reptyr dependency is fetched.
+fn addAdopt(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) ?*std.Build.Step.Compile {
+    if (target.result.os.tag != .linux) return null;
+    const reptyr = b.lazyDependency("reptyr", .{}) orelse return null;
+    const mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const flags: []const []const u8 = &.{ "-D_GNU_SOURCE", "-Wall" };
+    // reptyr copies memory to the traced process a word at a time from
+    // unaligned buffers, which UBSan stops in safe builds.
+    const reptyr_flags: []const []const u8 = flags ++ &[_][]const u8{"-fno-sanitize=undefined"};
+    mod.addIncludePath(reptyr.path(""));
+    mod.addCSourceFiles(.{
+        .root = reptyr.path(""),
+        .files = &.{
+            "attach.c",
+            "reallocarray.c",
+            "platform/linux/linux.c",
+            "platform/linux/linux_ptrace.c",
+        },
+        .flags = reptyr_flags,
+    });
+    mod.addCSourceFile(.{ .file = b.path("src/adopt/adopt.c"), .flags = flags });
+    return b.addExecutable(.{ .name = "zmx-adopt", .root_module = mod });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     // const is_macos = target.result.os.tag == .macos;
@@ -125,6 +159,7 @@ pub fn build(b: *std.Build) void {
 
         if (enable_daemon) {
             b.installArtifact(exe);
+            if (addAdopt(b, target, optimize)) |adopt| b.installArtifact(adopt);
             const run_cmd = b.addRunArtifact(exe);
             run_cmd.step.dependOn(b.getInstallStep());
             run_cmd.addPassthruArgs();
@@ -244,6 +279,8 @@ pub fn build(b: *std.Build) void {
             _ = staging.addCopyFile(release_exe.getEmittedBin(), "zmx");
             _ = staging.addCopyFile(b.path("LICENSE"), "LICENSE");
             _ = staging.addCopyDirectory(b.path("packaging/third-party"), "third-party", .{});
+            const adopt = addAdopt(b, resolved, .ReleaseSafe);
+            if (adopt) |exe| _ = staging.addCopyFile(exe.getEmittedBin(), "zmx-adopt");
 
             const tar = b.addSystemCommand(&.{ "tar", "-czf" });
 
@@ -251,6 +288,7 @@ pub fn build(b: *std.Build) void {
             tar.addArg("-C");
             tar.addDirectoryArg(staging.getDirectory());
             tar.addArgs(&.{ "zmx", "LICENSE", "third-party" });
+            if (adopt != null) tar.addArg("zmx-adopt");
 
             // Hash from the tarball's own directory, so the .sha256 file names
             // it as it is published and `sha256sum -c` works next to it.

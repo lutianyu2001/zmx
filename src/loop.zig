@@ -697,6 +697,26 @@ const PendingWrite = struct {
 /// Conceptually it's also much simpler to reason about.
 /// The name of the process in the foreground of the PTY, as `util.processName`
 /// gives it: what the session is running right now.
+/// Makes the foreground program of an adopted PTY draw its whole screen. A
+/// SIGWINCH at an unchanged size is not enough: Claude Code (Ink) then redraws
+/// nothing. So the PTY is one column narrower for a moment, long enough for the
+/// program to see it, and the two real resizes make it draw everything again.
+fn redrawAdopted(io: std.Io, pty_fd: i32) void {
+    var ws: cross.struct_winsize = undefined;
+    if (cross.ioctl(pty_fd, cross.TIOCGWINSZ, &ws) != 0 or ws.ws_col < 2) {
+        var pgrp: lib_posix.pid_t = 0;
+        if (cross.ioctl(pty_fd, cross.TIOCGPGRP, &pgrp) == 0 and pgrp > 0) {
+            lib_posix.kill(-pgrp, .WINCH) catch {};
+        }
+        return;
+    }
+    var narrower = ws;
+    narrower.ws_col -= 1;
+    _ = cross.ioctl(pty_fd, cross.TIOCSWINSZ, &narrower);
+    std.Io.sleep(io, std.Io.Duration.fromMilliseconds(300), .real) catch {};
+    _ = cross.ioctl(pty_fd, cross.TIOCSWINSZ, &ws);
+}
+
 fn foregroundName(buf: []u8, pty_fd: i32) ?[]const u8 {
     var pgrp: lib_posix.pid_t = 0;
     if (cross.ioctl(pty_fd, cross.TIOCGPGRP, &pgrp) != 0 or pgrp <= 0) return null;
@@ -756,6 +776,9 @@ pub const Daemon = struct {
     task_exit_code: ?u8 = null, // null = running or n/a, set when task completes
     task_ended_at: ?u64 = null, // timestamp when task exited
     pty_fd: i32 = -1, // set by daemonLoop so handleRun can probe the foreground process
+    /// A PTY handed over with `--pty-fd`, served in place of one the daemon
+    /// spawns. Its session leader is not the daemon's child.
+    adopted_pty: ?daemonize.PtyInfo = null,
     shell: []const u8 = "/bin/sh",
     quiet: bool = false,
 
@@ -947,7 +970,8 @@ pub const Daemon = struct {
         const server_sock_fd: lib_posix.socket_t = try socket.createSocket(self.socket_path);
         const log_fd = if (log.log_system.file) |f| f.handle else -1;
 
-        var keep_fds_open = [_]i32{ server_sock_fd, dir.handle, log_fd };
+        const adopted_fd = if (self.adopted_pty) |pty| pty.master_fd else -1;
+        var keep_fds_open = [_]i32{ server_sock_fd, dir.handle, log_fd, adopted_fd };
         const cmd = try daemonize.createCmdZ(self.shell, self.is_task_mode, self.command);
 
         // `cwd_path` is the decoded path, and is empty when the cwd is on
@@ -970,9 +994,13 @@ pub const Daemon = struct {
             sesh_name,
             cmd,
             &keep_fds_open,
+            self.adopted_pty,
         ) catch |err| {
             switch (err) {
                 error.IsClientProc => {
+                    // The daemon holds the adopted PTY now: a second reader
+                    // here would take output meant for it.
+                    if (self.adopted_pty) |pty| lib_posix.close(pty.master_fd);
                     // send a msg to the client that the session was created.
                     if (!self.quiet) {
                         var w_buf: [2048]u8 = undefined;
@@ -1045,8 +1073,13 @@ pub const Daemon = struct {
             self.handleKill(gpa, new_io);
             self.deinit(gpa);
             lib_posix.close(pty_info.master_fd);
-            _ = lib_posix.waitpid(self.pid, 0);
+            // An adopted session's leader is no child of ours to reap.
+            if (self.adopted_pty == null) _ = lib_posix.waitpid(self.pid, 0);
         }
+
+        // The programs on an adopted PTY drew their screen before the daemon
+        // was there to see it: have the foreground one draw it again.
+        if (self.adopted_pty != null) redrawAdopted(new_io, pty_info.master_fd);
 
         try daemonLoop(self, gpa, new_io, server_sock_fd, pty_info.master_fd);
         std.log.info("daemon loop shutdown", .{});

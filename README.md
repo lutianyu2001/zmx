@@ -24,6 +24,7 @@
 - Multiple clients can connect to the same session
 - Re-attaching to a session restores previous terminal state and output
 - Send commands to a session without attaching to it
+- Move a terminal that is already running into a session (`zmx adopt`, Linux)
 - Print scrollback history of a terminal session in plain text
 - Works on mac and linux
 - Use `zmx` as a zig package
@@ -63,6 +64,7 @@ Full documentation is available at **[https://zmx.sh](https://zmx.sh)**:
 - [Configuration & Debugging](https://zmx.sh/configuration)
 - [Architecture & Philosophy](https://zmx.sh/architecture)
 - [Community Tools](https://zmx.sh/community)
+- [Adopt a Running Terminal](./docs/posts/adopt.md)
 
 ## build
 

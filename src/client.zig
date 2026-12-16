@@ -15,6 +15,7 @@ const lib_posix = @import("posix.zig");
 const cross = @import("cross");
 const signal = @import("signal.zig");
 const loop = @import("loop.zig");
+const daemonize = @import("daemonize.zig");
 const Daemon = if (has_daemon) loop.Daemon else struct {};
 
 pub const HistoryFormat = util.HistoryFormat;
@@ -27,6 +28,13 @@ pub const CreateOptions = struct {
     labels: ?[]const u8 = null,
     is_task_mode: bool = false,
     quiet: bool = false,
+    /// Size the PTY to the smallest attached client instead of following the
+    /// leader.
+    min_window_size: bool = false,
+    /// The master fd of a PTY to take over, with what already runs on it, in
+    /// place of spawning a shell or `command`. The daemon keeps it; the
+    /// caller's copy is closed.
+    pty_fd: ?i32 = null,
 };
 
 pub const AttachOptions = struct {
@@ -38,6 +46,8 @@ pub const AttachOptions = struct {
     /// Size the PTY to the smallest attached client instead of following the
     /// leader. Applies only when this attach creates the session.
     min_window_size: bool = false,
+    /// As in CreateOptions. The session must not exist yet.
+    pty_fd: ?i32 = null,
 };
 
 pub const RunOptions = struct {
@@ -89,6 +99,11 @@ pub fn create(alloc: Allocator, io: Io, name: []const u8, opts: CreateOptions) !
     if (opts.shell) |sh| daemon.shell = sh;
     daemon.is_task_mode = opts.is_task_mode;
     daemon.quiet = opts.quiet;
+    daemon.min_window_size = opts.min_window_size;
+    if (opts.pty_fd) |fd| {
+        if (opts.command != null) return error.CommandWithPtyFd;
+        daemon.adopted_pty = try daemonize.adoptPty(fd);
+    }
 
     const is_daemon_proc = daemon.run(io, dir, sesh) catch |err| switch (err) {
         error.AddressInUse => return false,
@@ -125,9 +140,29 @@ fn switchClientId() ?u32 {
     return std.fmt.parseInt(u32, value, 10) catch null;
 }
 
+/// The first half of attach with `pty_fd`: create the session on that PTY.
+fn createOnPtyFd(alloc: Allocator, io: Io, name: []const u8, opts: AttachOptions, fd: i32) !void {
+    const created = try create(alloc, io, name, .{
+        .command = opts.command,
+        .cwd = opts.cwd,
+        .labels = opts.labels,
+        .min_window_size = opts.min_window_size,
+        .pty_fd = fd,
+    });
+    if (!created) return error.SessionExists;
+}
+
 /// Attach the current process's stdin/stdout TTY to a session (creating if needed).
-pub fn attach(alloc: Allocator, io: Io, name: []const u8, opts: AttachOptions) !void {
+pub fn attach(alloc: Allocator, io: Io, name: []const u8, attach_opts: AttachOptions) !void {
     signal.ignoreSigpipe();
+    var opts = attach_opts;
+    if (opts.pty_fd) |fd| {
+        // Create first, so that inside a zmx session the attach below
+        // switches this terminal to the new session as it does to any other.
+        if (!has_daemon) return error.DaemonRequired else try createOnPtyFd(alloc, io, name, opts, fd);
+        opts.pty_fd = null;
+        opts.labels = null;
+    }
     const cur_sesh = socket.getSeshNameFromEnv();
     if (cur_sesh.len > 0) {
         var cfg = try Cfg.init(alloc, io);
