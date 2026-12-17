@@ -11,6 +11,10 @@ Use spec: https://common-changelog.org/
 - `zmx create` starts a session without attaching
 - `zmx run <name> --vt` preserves terminal escape sequences in the command output
 
+### Fixed
+
+- Ending a session no longer kills the processes its shell started with `nohup` when they share the shell's process group, as they do in a non-interactive shell
+
 ## v1.0.2 - 2026-11-24
 
 ### Fixed

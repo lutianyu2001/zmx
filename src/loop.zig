@@ -1143,13 +1143,15 @@ pub const Daemon = struct {
         // gracefully shutdown shell processes, shells tend to ignore SIGTERM so we send SIGHUP
         // instead
         //   https://www.gnu.org/software/bash/manual/html_node/Signals.html
-        // negative pid means kill process and children
+        // negative pid means the shell's whole process group
         std.log.info("sending SIGHUP session={s} pid={d}", .{ self.session_name, self.pid });
         lib_posix.kill(-self.pid, lib_posix.SIG.HUP) catch |err| {
             std.log.warn("failed to send SIGHUP to pty child err={s}", .{@errorName(err)});
         };
         std.Io.sleep(io, std.Io.Duration.fromMilliseconds(500), .real) catch unreachable;
-        lib_posix.kill(-self.pid, lib_posix.SIG.KILL) catch |err| {
+        // Only the shell itself: SIGKILL to its process group would also kill what was started with
+        // nohup to outlive the session. It is not reaped until after this, so its pid is still its own.
+        lib_posix.kill(self.pid, lib_posix.SIG.KILL) catch |err| {
             std.log.warn("failed to send SIGKILL to pty child err={s}", .{@errorName(err)});
         };
     }
