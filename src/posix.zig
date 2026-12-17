@@ -36,6 +36,7 @@ pub const SA = system.SA;
 pub const fd_t = system.fd_t;
 pub const O = system.O;
 pub const F = system.F;
+pub const Flock = system.Flock;
 pub const sigset_t = system.sigset_t;
 pub const nfds_t = system.nfds_t;
 pub const SOCK = system.SOCK;
@@ -712,7 +713,7 @@ fn openZ(file_path: [*:0]const u8, flags: O, perm: mode_t) OpenError!fd_t {
 /// On WASI, `file_path` should be encoded as valid UTF-8.
 /// On other platforms, `file_path` is an opaque sequence of bytes with no particular encoding.
 /// See also `openat`.
-fn openatZ(dir_fd: fd_t, file_path: [*:0]const u8, flags: O, mode: mode_t) OpenError!fd_t {
+pub fn openatZ(dir_fd: fd_t, file_path: [*:0]const u8, flags: O, mode: mode_t) OpenError!fd_t {
     const openat_sym = if (lfs64_abi) system.openat64 else system.openat;
     while (true) {
         const rc = openat_sym(dir_fd, file_path, flags, mode);

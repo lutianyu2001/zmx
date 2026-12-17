@@ -81,7 +81,7 @@ pub fn get_session_entries(
                 // daemon can miss the probe timeout; deleting its socket
                 // orphans it permanently.
                 if (err == error.ConnectionRefused) {
-                    socket.cleanupStaleSocket(io, dir, entry.name);
+                    _ = socket.cleanupStaleSocket(io, dir, entry.name);
                 }
                 continue;
             };

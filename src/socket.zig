@@ -72,17 +72,95 @@ pub fn parseSessionArg(alloc: std.mem.Allocator, raw: []const u8) !SessionMatch 
 
 pub fn sessionConnect(sesh: []const u8) !i32 {
     var unix_addr = try lib_posix.initUnix(sesh);
-    const socket_fd = try lib_posix.socket(lib_posix.AF.UNIX, lib_posix.SOCK.STREAM | lib_posix.SOCK.CLOEXEC, 0);
+    // Connect without blocking: when a hung daemon's accept queue is full,
+    // a blocking connect would wait for it forever (Linux), where this fails
+    // at once with WouldBlock. The socket is made blocking again afterwards.
+    const socket_fd = try lib_posix.socket(
+        lib_posix.AF.UNIX,
+        lib_posix.SOCK.STREAM | lib_posix.SOCK.CLOEXEC | lib_posix.SOCK.NONBLOCK,
+        0,
+    );
     errdefer lib_posix.close(socket_fd);
     try lib_posix.connect(socket_fd, &unix_addr.any, unix_addr.getOsSockLen());
+    const flags = try lib_posix.fcntl(socket_fd, lib_posix.F.GETFL, 0);
+    _ = try lib_posix.fcntl(socket_fd, lib_posix.F.SETFL, flags & ~lib_posix.O_NONBLOCK);
     return socket_fd;
 }
 
-pub fn cleanupStaleSocket(io: std.Io, dir: std.Io.Dir, session_name: []const u8) void {
+/// Delete a session's socket file once no daemon holds it. A refused connect
+/// does not prove the daemon is gone: macOS also refuses when a hung daemon's
+/// accept queue is full, and deleting its socket would orphan it. Returns
+/// whether the file was deleted.
+pub fn cleanupStaleSocket(io: std.Io, dir: std.Io.Dir, session_name: []const u8) bool {
+    if (sessionOwner(io, dir, session_name)) |pid| {
+        std.log.warn("socket not answering but daemon pid={d} holds it, keeping session={s}", .{ pid, session_name });
+        return false;
+    }
     std.log.warn("stale socket found, cleaning up session={s}", .{session_name});
     dir.deleteFile(io, session_name) catch |err| {
         std.log.warn("failed to delete stale socket err={s}", .{@errorName(err)});
     };
+    return true;
+}
+
+// A daemon marks itself as the live owner of its session with a read lock on
+// one byte of the socket directory, at the offset of its socket's inode
+// number. The kernel drops the lock when the daemon exits, however it exits,
+// and F_GETLK names the process holding it, so clients can tell a live daemon
+// from a stale socket, and find its PID, without the daemon's help. Inode
+// numbers are unique within the directory, so sessions never share a byte, and
+// nothing is added to the directory.
+
+/// Take the lock for a session, from the daemon. The descriptor the lock is
+/// held through stays open until the daemon exits. POSIX drops every lock a
+/// process holds on a file when the process closes any descriptor for that
+/// file, so after this the daemon must never open and close the socket
+/// directory again.
+pub fn lockSession(io: std.Io, dir: std.Io.Dir, session_name: []const u8) !void {
+    const offset = try sessionInode(io, dir, session_name);
+    const fd = try openDirForLock(dir);
+    errdefer lib_posix.close(fd);
+    var lock = lockRange(lib_posix.F.RDLCK, offset);
+    _ = try lib_posix.fcntl(fd, lib_posix.F.SETLK, @intFromPtr(&lock));
+}
+
+/// The PID of the daemon holding a session, or null when none does.
+pub fn sessionOwner(io: std.Io, dir: std.Io.Dir, session_name: []const u8) ?lib_posix.pid_t {
+    const offset = sessionInode(io, dir, session_name) catch return null;
+    return lockHolder(dir, offset);
+}
+
+/// The PID holding the session lock at `offset` (see sessionInode), or null.
+/// Works after the socket file is gone, which a daemon deletes before it
+/// finishes shutting down.
+pub fn lockHolder(dir: std.Io.Dir, offset: i64) ?lib_posix.pid_t {
+    const fd = openDirForLock(dir) catch return null;
+    defer lib_posix.close(fd);
+    var lock = lockRange(lib_posix.F.WRLCK, offset);
+    _ = lib_posix.fcntl(fd, lib_posix.F.GETLK, @intFromPtr(&lock)) catch return null;
+    if (lock.type == lib_posix.F.UNLCK) return null;
+    return lock.pid;
+}
+
+/// Where a session's lock lives in the socket directory.
+pub fn sessionInode(io: std.Io, dir: std.Io.Dir, session_name: []const u8) !i64 {
+    const stat = try dir.statFile(io, session_name, .{});
+    return std.math.cast(i64, stat.inode) orelse error.InodeOutOfRange;
+}
+
+fn lockRange(lock_type: anytype, offset: i64) lib_posix.Flock {
+    var lock = std.mem.zeroes(lib_posix.Flock);
+    lock.type = lock_type;
+    lock.whence = std.c.SEEK.SET;
+    lock.start = offset;
+    lock.len = 1;
+    return lock;
+}
+
+/// A descriptor of the socket directory that locks can be taken through.
+/// std.Io opens directories with O_PATH on Linux, which fcntl locks refuse.
+fn openDirForLock(dir: std.Io.Dir) !lib_posix.fd_t {
+    return lib_posix.openatZ(dir.handle, ".", .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
 }
 
 pub fn sessionExists(io: std.Io, dir: std.Io.Dir, name: []const u8) !bool {

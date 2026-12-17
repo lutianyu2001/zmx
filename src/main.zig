@@ -363,6 +363,7 @@ fn mainImpl(init: std.process.Init) !void {
         }
 
         var killed_any = false;
+        var failed = false;
         for (sessions) |session| {
             for (matchers.items) |m| {
                 if (!m.matches(session.name)) continue;
@@ -371,13 +372,15 @@ fn mainImpl(init: std.process.Init) !void {
                         killed_any = true;
                         continue;
                     }
-                    try stderr.print("failed to kill session={s}: {s}\n", .{ session.name, @errorName(err) });
+                    try stderr.print("failed to kill session={s}: {s}\n", .{ session.name, killErrorText(err, force) });
                     try stderr.flush();
+                    failed = true;
                 };
                 killed_any = true;
                 break;
             }
         }
+        if (failed) std.process.exit(1);
         if (!killed_any) {
             for (matchers.items) |m| {
                 if (m.is_prefix) continue;
@@ -386,7 +389,7 @@ fn mainImpl(init: std.process.Init) !void {
                         killed_any = true;
                         continue;
                     }
-                    return printError(io, "failed to kill session={s}: {s}", .{ m.name, @errorName(err) });
+                    return printError(io, "failed to kill session={s}: {s}", .{ m.name, killErrorText(err, force) });
                 };
                 killed_any = true;
             }
@@ -961,8 +964,20 @@ fn kill(alloc: std.mem.Allocator, io: std.Io, cfg: *Cfg, session_name: []const u
 
     var buf: [100]u8 = undefined;
     var w = std.Io.File.stdout().writer(io, &buf);
-    try w.interface.print("killed session {s}\n", .{session_name});
+    const how = if (status == .force_killed) " (daemon not responding, killed by signal)" else "";
+    try w.interface.print("killed session {s}{s}\n", .{ session_name, how });
     try w.interface.flush();
+}
+
+fn killErrorText(err: anyerror, force: bool) []const u8 {
+    return switch (err) {
+        error.SessionUnresponsive => if (force)
+            "daemon still running after SIGKILL"
+        else
+            "daemon not responding, retry with --force",
+        error.DaemonNotFound => "daemon not responding and its process not found",
+        else => @errorName(err),
+    };
 }
 
 fn printLabelError(io: std.Io, session_name: []const u8, err: anyerror) noreturn {
