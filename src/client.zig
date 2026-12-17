@@ -75,7 +75,7 @@ pub fn create(alloc: Allocator, io: Io, name: []const u8, opts: CreateOptions) !
             lib_posix.close(fd);
             return false;
         } else |err| switch (err) {
-            error.ConnectionRefused => socket.cleanupStaleSocket(io, dir, sesh),
+            error.ConnectionRefused => if (!socket.cleanupStaleSocket(io, dir, sesh)) return error.SessionUnresponsive,
             else => return err,
         }
     }
@@ -230,7 +230,7 @@ pub fn detach(alloc: Allocator, io: Io, name: []const u8) !void {
     defer dir.close(io);
 
     const fd = ipc.connectSession(socket_path) catch |err| {
-        if (err == error.ConnectionRefused) socket.cleanupStaleSocket(io, dir, sesh);
+        if (err == error.ConnectionRefused) _ = socket.cleanupStaleSocket(io, dir, sesh);
         return error.SessionUnresponsive;
     };
     defer lib_posix.close(fd);
@@ -252,10 +252,20 @@ pub fn list(alloc: Allocator, io: Io) ![]SessionEntry {
 
 pub const KillStatus = enum {
     killed,
+    /// The daemon did not exit when asked and was killed with signals.
+    force_killed,
     cleaned_stale,
 };
 
-/// Kill a session and wait for its socket to close.
+/// How long kill waits for a daemon to exit after sending it Kill. The daemon
+/// itself waits 500ms between SIGHUP and SIGKILL for its shell.
+const kill_wait_ms = 5000;
+/// How long --force waits after SIGTERM, which the daemon handles like Kill,
+/// before it sends SIGKILL.
+const term_wait_ms = 2000;
+const sigkill_wait_ms = 1000;
+
+/// Kill a session and wait for its daemon to exit.
 pub fn kill(alloc: Allocator, io: Io, name: []const u8, opts: KillOptions) !KillStatus {
     signal.ignoreSigpipe();
     const sesh = try socket.getSeshName(alloc, name);
@@ -273,26 +283,73 @@ pub fn kill(alloc: Allocator, io: Io, name: []const u8, opts: KillOptions) !Kill
     const exists = try socket.sessionExists(io, dir, sesh);
     if (!exists) return error.SessionNotFound;
 
-    const fd = ipc.connectSession(socket_path) catch |err| {
-        if (opts.force or err == error.ConnectionRefused) {
-            socket.cleanupStaleSocket(io, dir, sesh);
-            return .cleaned_stale;
-        }
-        return error.SessionUnresponsive;
-    };
-    defer lib_posix.close(fd);
+    if (ipc.connectSession(socket_path)) |fd| {
+        defer lib_posix.close(fd);
+        ipc.send(fd, .Kill, "") catch |err| switch (err) {
+            error.BrokenPipe, error.ConnectionResetByPeer => return .killed,
+            else => return err,
+        };
+        if (waitForClose(io, fd, kill_wait_ms)) return .killed;
+    } else |err| {
+        if (err == error.ConnectionRefused and socket.cleanupStaleSocket(io, dir, sesh)) return .cleaned_stale;
+        // A daemon holds the socket but does not accept connections, such as
+        // one whose accept queue is full.
+        std.log.warn("daemon not accepting connections err={s}", .{@errorName(err)});
+    }
+    if (!opts.force) return error.SessionUnresponsive;
 
-    ipc.send(fd, .Kill, "") catch |err| switch (err) {
-        error.BrokenPipe, error.ConnectionResetByPeer => return .killed,
+    // Located through the session lock rather than the daemon, which is not
+    // answering. The lock is held until the daemon exits.
+    const offset = socket.sessionInode(io, dir, sesh) catch |err| switch (err) {
+        error.FileNotFound => return .killed, // it exited while we waited
         else => return err,
     };
+    const pid = socket.lockHolder(dir, offset) orelse return error.DaemonNotFound;
 
+    try signalDaemon(pid, .TERM);
+    if (!waitForUnlock(io, dir, offset, term_wait_ms)) {
+        try signalDaemon(pid, .KILL);
+        if (!waitForUnlock(io, dir, offset, sigkill_wait_ms)) return error.SessionUnresponsive;
+    }
+    // A daemon that shut down on SIGTERM deleted its socket; one killed
+    // outright left it behind.
+    if (socket.sessionExists(io, dir, sesh) catch false) _ = socket.cleanupStaleSocket(io, dir, sesh);
+    return .force_killed;
+}
+
+fn signalDaemon(pid: lib_posix.pid_t, sig: lib_posix.SIG) !void {
+    std.log.info("sending SIG{s} to daemon pid={d}", .{ @tagName(sig), pid });
+    lib_posix.kill(pid, sig) catch |err| switch (err) {
+        error.ProcessNotFound => {},
+        else => return err,
+    };
+}
+
+/// Wait until the daemon closes its end of the socket, which it does when it
+/// exits. Returns false if it has not within timeout_ms.
+fn waitForClose(io: Io, fd: i32, timeout_ms: i64) bool {
+    const deadline = Io.Timestamp.now(io, .awake).toMilliseconds() + timeout_ms;
+    var poll_fds = [_]lib_posix.pollfd{.{ .fd = fd, .events = lib_posix.POLL.IN, .revents = 0 }};
     var drain: [256]u8 = undefined;
     while (true) {
-        const n = lib_posix.read(fd, &drain) catch break;
-        if (n == 0) break;
+        const left = deadline - Io.Timestamp.now(io, .awake).toMilliseconds();
+        if (left <= 0) return false;
+        const ready = lib_posix.poll(&poll_fds, @intCast(left)) catch return true;
+        if (ready == 0) return false;
+        const n = lib_posix.read(fd, &drain) catch return true;
+        if (n == 0) return true;
     }
-    return .killed;
+}
+
+/// Wait until no process holds the session lock at `offset`, which happens
+/// when the daemon has exited. Returns false if it has not within timeout_ms.
+fn waitForUnlock(io: Io, dir: std.Io.Dir, offset: i64, timeout_ms: i64) bool {
+    const deadline = Io.Timestamp.now(io, .awake).toMilliseconds() + timeout_ms;
+    while (socket.lockHolder(dir, offset) != null) {
+        if (Io.Timestamp.now(io, .awake).toMilliseconds() >= deadline) return false;
+        Io.sleep(io, Io.Duration.fromMilliseconds(20), .awake) catch return false;
+    }
+    return true;
 }
 
 fn skipCommandEcho(bytes: []const u8, first_line: *bool) []const u8 {
@@ -663,7 +720,7 @@ pub fn send(alloc: Allocator, io: Io, name: []const u8, bytes: []const u8) !void
     defer dir.close(io);
 
     const probe_result = ipc.probeSession(alloc, socket_path) catch |err| {
-        if (err == error.ConnectionRefused) socket.cleanupStaleSocket(io, dir, sesh);
+        if (err == error.ConnectionRefused) _ = socket.cleanupStaleSocket(io, dir, sesh);
         return error.SessionUnresponsive;
     };
     defer probe_result.deinit();
@@ -690,7 +747,7 @@ pub fn print(alloc: Allocator, io: Io, name: []const u8, bytes: []const u8) !voi
     defer dir.close(io);
 
     const probe_result = ipc.probeSession(alloc, socket_path) catch |err| {
-        if (err == error.ConnectionRefused) socket.cleanupStaleSocket(io, dir, sesh);
+        if (err == error.ConnectionRefused) _ = socket.cleanupStaleSocket(io, dir, sesh);
         return error.SessionUnresponsive;
     };
     defer probe_result.deinit();
@@ -717,7 +774,7 @@ pub fn write(alloc: Allocator, io: Io, name: []const u8, remote_path: []const u8
     defer dir.close(io);
 
     const result = ipc.probeSession(alloc, socket_path) catch |err| {
-        if (err == error.ConnectionRefused) socket.cleanupStaleSocket(io, dir, sesh);
+        if (err == error.ConnectionRefused) _ = socket.cleanupStaleSocket(io, dir, sesh);
         return error.SessionUnresponsive;
     };
     defer result.deinit();
@@ -771,7 +828,7 @@ pub fn historyRange(alloc: Allocator, io: Io, name: []const u8, format: HistoryF
     if (!exists) return error.SessionNotFound;
 
     const fd = ipc.connectSession(socket_path) catch |err| {
-        if (err == error.ConnectionRefused) socket.cleanupStaleSocket(io, dir, sesh);
+        if (err == error.ConnectionRefused) _ = socket.cleanupStaleSocket(io, dir, sesh);
         return error.SessionUnresponsive;
     };
     defer lib_posix.close(fd);

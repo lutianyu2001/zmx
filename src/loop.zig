@@ -792,10 +792,10 @@ pub const Daemon = struct {
                     );
                 }
             } else |err| switch (err) {
-                // Daemon is definitively gone: safe to replace.
+                // Replace the session only if its daemon is gone; one that
+                // still holds the socket is attached to as below.
                 error.ConnectionRefused => {
-                    socket.cleanupStaleSocket(io, dir, sesh_name);
-                    should_create = true;
+                    should_create = socket.cleanupStaleSocket(io, dir, sesh_name);
                 },
                 // Connect failed for an unusual reason. The check is only to
                 // decide create-vs-attach; the socket file exists, so proceed
@@ -894,6 +894,14 @@ pub const Daemon = struct {
             const log_mode = std.Io.File.Permissions.fromMode(@intCast(self.cfg.log_mode));
             log.log_system.init(new_io, session_log_path, log_mode) catch {};
         }
+
+        // Mark this daemon as the session's live owner, so that clients can
+        // find it even when it stops answering on the socket. From here on
+        // the daemon must not open and close the socket directory: closing
+        // any descriptor of it drops the lock (see socket.lockSession).
+        socket.lockSession(new_io, dir, sesh_name) catch |err| {
+            std.log.warn("failed to lock session err={s}", .{@errorName(err)});
+        };
 
         const gpa: std.mem.Allocator = blk: {
             if (builtin.mode == .debug) {

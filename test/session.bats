@@ -241,6 +241,96 @@ load test_helper
   [ "$status" -eq 0 ]
 }
 
+# Prints the PID of a session's daemon: the parent of its shell.
+daemon_pid_of() {
+  local shell_pid
+  shell_pid=$("$ZMX" list 2>/dev/null | grep -F "name=$1"$'\t' | sed 's/.*pid=\([0-9]*\).*/\1/')
+  ps -o ppid= -p "$shell_pid" | tr -d ' '
+}
+
+# Succeeds once a process and its shell are gone (a zombie still answers kill -0).
+wait_for_exit() {
+  for _ in $(seq 1 50); do
+    [[ -z "$(ps -o stat= -p "$1" | grep -v Z)" ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+@test "kill: a hung daemon fails in bounded time, --force kills it and its shell" {
+  "$ZMX" create test-hung sh -c 'echo ready; exec cat'
+  wait_for_output test-hung ready
+
+  # Ordinary use must leave the daemon holding its session lock.
+  "$ZMX" send test-hung hello
+  "$ZMX" history test-hung >/dev/null
+  "$ZMX" set test-hung role=test
+  [ "$("$ZMX" get test-hung role)" = test ]
+  python3 - "$ZMX" <<'PY'
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+proc = subprocess.Popen([sys.argv[1], "attach", "test-hung"], stdin=slave, stdout=slave, stderr=slave)
+os.read(master, 65536)
+os.write(master, b"\x1c")  # detach
+assert proc.wait(timeout=5) == 0
+PY
+
+  local daemon_pid shell_pid
+  daemon_pid=$(daemon_pid_of test-hung)
+  shell_pid=$("$ZMX" list 2>/dev/null | grep -F "name=test-hung"$'\t' | sed 's/.*pid=\([0-9]*\).*/\1/')
+  [ -n "$daemon_pid" ]
+  # A stopped daemon keeps its socket but never reads it, as a hung one does.
+  kill -STOP "$daemon_pid"
+
+  SECONDS=0
+  run "$ZMX" kill test-hung
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"retry with --force"* ]]
+  (( SECONDS < 10 ))
+  kill -0 "$daemon_pid"
+
+  run "$ZMX" kill --force test-hung
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"killed session test-hung"* ]]
+  wait_for_exit "$daemon_pid"
+  wait_for_exit "$shell_pid"
+  [ ! -e "$ZMX_DIR/test-hung" ]
+}
+
+@test "kill: a daemon whose accept queue is full is neither waited on nor taken for dead" {
+  "$ZMX" create test-full sh -c 'echo ready; exec cat'
+  wait_for_output test-full ready
+  local daemon_pid
+  daemon_pid=$(daemon_pid_of test-full)
+  [ -n "$daemon_pid" ]
+  kill -STOP "$daemon_pid"
+  # Connections given up on stay queued until the daemon accepts them.
+  python3 - "$ZMX_DIR/test-full" <<'PY'
+import socket, sys
+for _ in range(300):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.setblocking(False)
+    try:
+        s.connect(sys.argv[1])
+    except OSError:
+        pass
+    s.close()
+PY
+
+  SECONDS=0
+  "$ZMX" list >/dev/null || true
+  run "$ZMX" kill test-full
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"retry with --force"* ]]
+  (( SECONDS < 10 ))
+  [ -S "$ZMX_DIR/test-full" ]
+
+  run "$ZMX" kill --force test-full
+  [ "$status" -eq 0 ]
+  wait_for_exit "$daemon_pid"
+  [ ! -e "$ZMX_DIR/test-full" ]
+}
+
 # ============================================================================
 # Session isolation (ZMX_DIR)
 # ============================================================================
