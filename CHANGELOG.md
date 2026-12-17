@@ -24,11 +24,9 @@ Use spec: https://common-changelog.org/
 ### Fixed
 
 - The `.sha256` file of each release archive names the archive itself, so `sha256sum -c` works on it
-
-### Fixed
-
 - `zmx kill` no longer waits forever on a daemon that stopped responding: it gives up after 5 seconds and exits non-zero, and `zmx kill --force` then sends the daemon SIGTERM, then SIGKILL, instead of only deleting its socket
 - Commands no longer hang on a daemon whose connection queue is full, and on macOS no longer delete such a daemon's socket as if the daemon were gone
+- Ending a session no longer kills the processes its shell started with `nohup` when they share the shell's process group, as they do in a non-interactive shell
 
 ## v1.0.2 - 2026-11-24
 

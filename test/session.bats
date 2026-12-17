@@ -219,6 +219,56 @@ load test_helper
   [[ "$output" == *"killed session kill-b"* ]]
 }
 
+# Helper: wait for a process to be gone (up to 5 seconds).
+wait_for_gone() {
+  for _ in $(seq 1 50); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+@test "kill: spares a nohup process in the shell's process group" {
+  # A non-interactive shell has no job control, so its background processes
+  # share its process group. The shell ignores SIGHUP itself, so only the
+  # SIGKILL that follows can end it.
+  "$ZMX" create test-nohup sh -c '
+    sleep 60 & echo $! > "$1/plain"
+    nohup sleep 60 > /dev/null 2>&1 & echo $! > "$1/nohup"
+    trap "" HUP
+    echo $$ > "$1/shell"
+    wait' sh "$BATS_TEST_TMPDIR"
+  wait_for_session test-nohup
+
+  for _ in $(seq 1 50); do
+    [[ -s "$BATS_TEST_TMPDIR/shell" ]] && break
+    sleep 0.1
+  done
+  local shell plain nohup
+  shell=$(cat "$BATS_TEST_TMPDIR/shell")
+  plain=$(cat "$BATS_TEST_TMPDIR/plain")
+  nohup=$(cat "$BATS_TEST_TMPDIR/nohup")
+  # nohup ignores SIGHUP before it turns into the command
+  for _ in $(seq 1 50); do
+    [[ "$(ps -o comm= -p "$nohup")" == *sleep* ]] && break
+    sleep 0.1
+  done
+
+  run "$ZMX" kill test-nohup
+  local shell_gone=no plain_gone=no nohup_alive=no
+  wait_for_gone "$shell" && shell_gone=yes
+  wait_for_gone "$plain" && plain_gone=yes
+  sleep 0.2
+  kill -0 "$nohup" 2>/dev/null && nohup_alive=yes
+  kill "$nohup" 2>/dev/null || true
+
+  echo "status=$status shell_gone=$shell_gone plain_gone=$plain_gone nohup_alive=$nohup_alive"
+  [ "$status" -eq 0 ]
+  [ "$shell_gone" = yes ]
+  [ "$plain_gone" = yes ]
+  [ "$nohup_alive" = yes ]
+}
+
 @test "kill --force: removes socket file for dead session" {
   "$ZMX" run test-force -d true
   wait_for_session test-force
