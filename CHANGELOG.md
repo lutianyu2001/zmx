@@ -8,7 +8,8 @@ Use spec: https://common-changelog.org/
 
 ### Changed
 
-- **Breaking:** `zmx attach <other>` with `ZMX_SESSION` and `ZMX_CLIENT=<id>` fails, with exit status 2, when the session has no such client, instead of succeeding without having switched anyone; a `ZMX_CLIENT` that is not a number is an error instead of switching the leader
+- **Breaking:** `zmx attach <other>` with `ZMX_SESSION` and `ZMX_CLIENT=<id>` fails, with exit status 2, when the session has no such client, instead of succeeding without having switched anyone; a `ZMX_CLIENT` that is not a client id is an error instead of switching the leader
+- **Breaking:** The client id reported as `zmx_client` is random, written as seven hex digits such as `0a3f9c1`, instead of a decimal number counted from 1 in each session, so that sessions of the same name on two hosts do not share ids; `ZMX_CLIENT` still takes the decimal ids of sessions started by an older `zmx`
 
 ### Added
 

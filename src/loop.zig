@@ -539,7 +539,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                         .Input => try daemon.handleInput(gpa, client, msg.payload),
                         .Send => daemon.handleSend(gpa, msg.payload),
                         .Output => try daemon.handleOutput(gpa, msg.payload, &term, &vt_stream),
-                        .Init => try daemon.handleInit(gpa, client, pty_fd, &term, msg.payload),
+                        .Init => try daemon.handleInit(gpa, io, client, pty_fd, &term, msg.payload),
                         .Switch => try daemon.handleSwitch(gpa, msg.payload),
                         .SwitchClient => daemon.handleSwitchClient(gpa, client, msg.payload),
                         .DetachClient => daemon.handleDetachClient(gpa, client, msg.payload),
@@ -728,6 +728,19 @@ fn foregroundName(buf: []u8, pty_fd: i32) ?[]const u8 {
     return util.processName(buf, pgrp);
 }
 
+/// Client ids from the system's randomness. Not from the generator that
+/// std.Io keeps in memory: two daemons forked from one process would share its
+/// state, and draw the same ids.
+const RandomClientIds = struct {
+    io: std.Io,
+
+    fn next(self: RandomClientIds) !u32 {
+        var bytes: [4]u8 = undefined;
+        try self.io.randomSecure(&bytes);
+        return std.mem.readInt(u32, &bytes, .little) & util.max_client_id;
+    }
+};
+
 pub const Daemon = struct {
     /// The shortest time between two looks at the foreground process.
     const FOREGROUND_CHECK_MS = 200;
@@ -750,8 +763,6 @@ pub const Daemon = struct {
     // Input that arrives during a write: it would land in the file otherwise.
     held_pty_input: std.ArrayList(u8) = .empty,
     clients: std.ArrayList(*Client) = .empty,
-    /// The id the next terminal to attach gets.
-    next_client_id: u32 = 1,
     labels: std.StringHashMapUnmanaged([]u8) = .empty,
     // This control which client is the leader.  The leader controls terminal state and
     // cols/rows of session.
@@ -1186,7 +1197,7 @@ pub const Daemon = struct {
             return answerClientRequest(gpa, requester, 0, .no_such_client);
         };
         const client = self.terminalClient(request.id) orelse {
-            std.log.info("no client {d} to switch", .{request.id});
+            std.log.info("no client {x:0>7} to switch", .{request.id});
             return answerClientRequest(gpa, requester, request.id, .no_such_client);
         };
         self.queueSwitch(gpa, client, request.session_name);
@@ -1201,11 +1212,25 @@ pub const Daemon = struct {
             return answerClientRequest(gpa, requester, 0, .no_such_client);
         };
         const client = self.terminalClient(id) orelse {
-            std.log.info("no client {d} to detach", .{id});
+            std.log.info("no client {x:0>7} to detach", .{id});
             return answerClientRequest(gpa, requester, id, .no_such_client);
         };
         client.is_leaving = true;
         answerClientRequest(gpa, requester, id, .done);
+    }
+
+    /// An id for a terminal that attaches, drawn from `source`, which no
+    /// client of this session has. It is random so that a request that ends up
+    /// at a session of the same name on another host finds no client there.
+    fn drawClientId(self: *const Daemon, source: anytype) !u32 {
+        draw: while (true) {
+            const id = try source.next();
+            if (id == 0) continue; // stands for none
+            for (self.clients.items) |client| {
+                if (client.id == id) continue :draw;
+            }
+            return id;
+        }
     }
 
     /// The attached terminal with the id `id`, if it is still there.
@@ -1328,6 +1353,7 @@ pub const Daemon = struct {
     pub fn handleInit(
         self: *Daemon,
         gpa: std.mem.Allocator,
+        io: std.Io,
         client: *Client,
         pty_fd: i32,
         term: *ghostty_vt.Terminal,
@@ -1386,9 +1412,12 @@ pub const Daemon = struct {
         }
 
         if (client.id == 0) {
-            client.id = self.next_client_id;
-            self.next_client_id +%= 1;
-            if (self.next_client_id == 0) self.next_client_id = 1;
+            // Without an id the terminal is told of none, and can still do all
+            // that does not take one.
+            client.id = self.drawClientId(RandomClientIds{ .io = io }) catch |err| none: {
+                std.log.warn("no randomness for a client id err={s}", .{@errorName(err)});
+                break :none 0;
+            };
         }
         self.queueSessionInfo(gpa, client, pty_fd);
         self.queueProgramStatus(gpa, client);
@@ -2061,6 +2090,51 @@ test "a terminal is detached by its id once the pass over the clients is done" {
     try std.testing.expectEqualSlices(*Client, &.{ second, requester }, daemon.clients.items);
 }
 
+test "a client id is drawn again when it is none or another client has it" {
+    const alloc = std.testing.allocator;
+    var daemon = testDaemon();
+    defer daemon.clients.deinit(alloc);
+    defer daemon.handleDetachAll(alloc);
+
+    const fds = try lib_posix.pipe2(.{});
+    const first = try testClient(alloc, fds[0], true);
+    first.id = 0xa3f9c1;
+    try daemon.clients.append(alloc, first);
+    // One that is about to be closed still has its id.
+    const leaving = try testClient(alloc, fds[1], true);
+    leaving.id = 7;
+    leaving.is_leaving = true;
+    try daemon.clients.append(alloc, leaving);
+
+    const Listed = struct {
+        ids: []const u32,
+        fn next(self: *@This()) !u32 {
+            if (self.ids.len == 0) return error.EntropyUnavailable;
+            defer self.ids = self.ids[1..];
+            return self.ids[0];
+        }
+    };
+    var source = Listed{ .ids = &.{ 0xa3f9c1, 0, 7, 0xa3f9c1, 0x1234567, 5 } };
+    try std.testing.expectEqual(0x1234567, try daemon.drawClientId(&source));
+    try std.testing.expectEqualSlices(u32, &.{5}, source.ids);
+
+    var spent = Listed{ .ids = &.{7} };
+    try std.testing.expectError(error.EntropyUnavailable, daemon.drawClientId(&spent));
+}
+
+test "random client ids fit their seven digits and are not the same each time" {
+    const source = RandomClientIds{ .io = std.testing.io };
+    var ids: [8]u32 = undefined;
+    for (&ids) |*id| {
+        id.* = try source.next();
+        try std.testing.expect(id.* <= util.max_client_id);
+    }
+    // Eight equal draws of 28 bits do not happen.
+    for (ids[1..]) |id| {
+        if (id != ids[0]) break;
+    } else return error.TestUnexpectedResult;
+}
+
 test "a switch of one terminal by its id is answered" {
     const alloc = std.testing.allocator;
     var daemon = testDaemon();
@@ -2272,13 +2346,13 @@ test "min_window_size resizes the PTY to the smallest client as clients come and
 
     const big = testSized(50, 200);
     const small = testSized(30, 100);
-    try daemon.handleInit(alloc, first, pty.master, &term, std.mem.asBytes(&big));
+    try daemon.handleInit(alloc, std.testing.io, first, pty.master, &term, std.mem.asBytes(&big));
     try std.testing.expectEqual(@as(u16, 200), pty.size().cols);
     try std.testing.expectEqual(@as(u16, 50), pty.size().rows);
 
     // A second, smaller client shrinks the PTY even though it is not the leader.
     try std.testing.expectEqual(@as(?i32, first.socket_fd), daemon.leader_client_fd);
-    try daemon.handleInit(alloc, second, pty.master, &term, std.mem.asBytes(&small));
+    try daemon.handleInit(alloc, std.testing.io, second, pty.master, &term, std.mem.asBytes(&small));
     try std.testing.expectEqual(@as(u16, 100), pty.size().cols);
     try std.testing.expectEqual(@as(u16, 30), pty.size().rows);
     try std.testing.expectEqual(@as(u16, 100), term.cols);
@@ -2334,7 +2408,7 @@ test "min_window_size ignores resizes from clients that never attached a termina
     try daemon.clients.append(alloc, run);
 
     const real = testSized(40, 150);
-    try daemon.handleInit(alloc, attach, pty.master, &term, std.mem.asBytes(&real));
+    try daemon.handleInit(alloc, std.testing.io, attach, pty.master, &term, std.mem.asBytes(&real));
     // `zmx run` sends its own terminal size as a Resize without an Init.
     const tiny = testSized(5, 10);
     try daemon.handleResize(alloc, run, pty.master, &term, std.mem.asBytes(&tiny));
@@ -2371,11 +2445,11 @@ test "min_window_size keeps the smallest size whichever client attaches or leads
 
     const small_size = testSized(30, 100);
     const big_size = testSized(50, 200);
-    try daemon.handleInit(alloc, small, pty.master, &term, std.mem.asBytes(&small_size));
+    try daemon.handleInit(alloc, std.testing.io, small, pty.master, &term, std.mem.asBytes(&small_size));
 
     // A larger client attaching neither grows the PTY nor lays out its
     // snapshot at its own size.
-    try daemon.handleInit(alloc, big, pty.master, &term, std.mem.asBytes(&big_size));
+    try daemon.handleInit(alloc, std.testing.io, big, pty.master, &term, std.mem.asBytes(&big_size));
     try std.testing.expectEqual(@as(u16, 100), pty.size().cols);
     try std.testing.expectEqual(@as(u16, 30), pty.size().rows);
     try std.testing.expectEqual(@as(u16, 100), term.cols);
@@ -2415,8 +2489,8 @@ test "without min_window_size only the leader resizes the PTY" {
 
     const big = testSized(50, 200);
     const small = testSized(30, 100);
-    try daemon.handleInit(alloc, leader, pty.master, &term, std.mem.asBytes(&big));
-    try daemon.handleInit(alloc, other, pty.master, &term, std.mem.asBytes(&small));
+    try daemon.handleInit(alloc, std.testing.io, leader, pty.master, &term, std.mem.asBytes(&big));
+    try daemon.handleInit(alloc, std.testing.io, other, pty.master, &term, std.mem.asBytes(&small));
     try std.testing.expectEqual(@as(u16, 200), pty.size().cols);
 
     try daemon.handleResize(alloc, other, pty.master, &term, std.mem.asBytes(&small));

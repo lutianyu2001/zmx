@@ -89,19 +89,14 @@ switch_client() {
   local out="$BATS_TEST_TMPDIR/first.out"
   PTY_OUT="$out" pty_attach 10 test-sw-pick sleep 30 3>&- &
   wait_for_clients test-sw-pick 1
-  # The first terminal of a session is client 1, reported in base64.
-  local i
-  for i in $(seq 1 50); do
-    grep -q 'SetUserVar=zmx_client=MQ==' "$out" && break
-    sleep 0.1
-  done
-  grep -q 'SetUserVar=zmx_client=MQ==' "$out"
+  local id
+  id=$(reported_client_id "$out")
 
   PTY_TYPE=$'\x05' pty_attach 10 test-sw-pick 3>&- &
   wait_for_clients test-sw-pick 2
   sleep 1.5
 
-  ZMX_SESSION=test-sw-pick ZMX_CLIENT=1 run "$ZMX" attach test-sw-picked
+  ZMX_SESSION=test-sw-pick ZMX_CLIENT="$id" run "$ZMX" attach test-sw-picked
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   wait_for_clients test-sw-pick 1

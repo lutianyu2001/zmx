@@ -37,6 +37,22 @@ teardown() {
   fi
 }
 
+# Helper: print the client id that a terminal was told, read from the file its
+# output is saved to (up to 5 seconds). User variables carry base64.
+reported_client_id() {
+  local i id
+  for i in $(seq 1 50); do
+    id=$(grep -aoE 'SetUserVar=zmx_client=[A-Za-z0-9+/]+=*' "$1" 2>/dev/null | tail -n 1 | sed 's/.*zmx_client=//' | base64 -d)
+    if [[ -n "$id" ]]; then
+      echo "$id"
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "Timed out waiting for a client id in '$1'" >&2
+  return 1
+}
+
 # Helper: wait for a session to appear in list (up to N seconds)
 wait_for_session() {
   local name="$1" timeout="${2:-5}" i=0

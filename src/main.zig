@@ -696,9 +696,9 @@ fn help(io: std.Io) !void {
         \\  ZMX_SESSION          Session name (injected automatically; makes attach
         \\                       switch this session)
         \\  ZMX_CLIENT           Client id, reported to its terminal as the zmx_client user
-        \\                       variable; with ZMX_SESSION, attach switches that client
-        \\                       instead of the session's leader, and detach detaches
-        \\                       it alone
+        \\                       variable, such as 0a3f9c1; with ZMX_SESSION, attach
+        \\                       switches that client instead of the session's leader, and
+        \\                       detach detaches it alone
         \\  ZMX_SESSION_PREFIX   Prefix added to all session names
         \\  ZMX_TRACK_ENV        Comma-separated list of environment variables to track
         \\                       from attaching clients
@@ -971,8 +971,8 @@ fn detachClient(alloc: std.mem.Allocator, io: std.Io, client: []const u8) !void 
         return printError(io, "not inside a zmx session (ZMX_SESSION not set)", .{});
     }
     // Never detach everyone in place of a client that was not named properly.
-    const id = std.fmt.parseInt(u32, client, 10) catch return printBadClientId(io, client);
-    std.log.info("detach client={d} session={s}", .{ id, session_name });
+    const id = util.parseClientId(client) orelse return printBadClientId(io, client);
+    std.log.info("detach client={s} session={s}", .{ client, session_name });
     zmx.detachClient(alloc, io, session_name, id) catch |err|
         return printClientRequestError(io, err, session_name, client);
 }

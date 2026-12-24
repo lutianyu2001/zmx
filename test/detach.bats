@@ -55,16 +55,18 @@ wait_for_bytes() {
 @test "detach: ZMX_CLIENT detaches that terminal alone, leader or not" {
   local first="$BATS_TEST_TMPDIR/first" second="$BATS_TEST_TMPDIR/second"
   pty_attach "$first" test-dt sleep 60 3>&- &
-  local first_job=$!
-  # Terminals are numbered from 1; user variables carry base64.
-  wait_for_bytes "$first" 'SetUserVar=zmx_client=MQ=='
+  local first_job=$! first_id second_id
+  first_id=$(reported_client_id "$first")
+  [[ "$first_id" =~ ^[0-9a-f]{7}$ ]]
   PTY_TYPE=$'\x05' pty_attach "$second" test-dt 3>&- &
   local second_job=$!
-  wait_for_bytes "$second" 'SetUserVar=zmx_client=Mg=='
+  second_id=$(reported_client_id "$second")
+  [[ "$second_id" =~ ^[0-9a-f]{7}$ ]]
+  [ "$first_id" != "$second_id" ]
   sleep 1.5
 
   # The first is not the leader any more.
-  ZMX_SESSION=test-dt ZMX_CLIENT=1 run "$ZMX" detach
+  ZMX_SESSION=test-dt ZMX_CLIENT="$first_id" run "$ZMX" detach
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   wait_for_clients test-dt 1
@@ -74,7 +76,7 @@ wait_for_bytes() {
   [ "$(grep -acF $'SetUserVar=zmx_session=\a' "$second")" -eq 0 ]
 
   # The second is the leader.
-  ZMX_SESSION=test-dt ZMX_CLIENT=2 run "$ZMX" detach
+  ZMX_SESSION=test-dt ZMX_CLIENT="$second_id" run "$ZMX" detach
   [ "$status" -eq 0 ]
   wait_for_clients test-dt 0
   wait "$second_job"
@@ -110,8 +112,10 @@ wait_for_bytes() {
   local out="$BATS_TEST_TMPDIR/out"
   pty_attach "$out" test-dt-full sleep 60 3>&- &
   wait_for_clients test-dt-full 1
+  local id
+  id=$(reported_client_id "$out")
 
-  ZMX_SESSION_PREFIX=d. ZMX_SESSION=test-dt-full ZMX_CLIENT=1 run "$ZMX" detach
+  ZMX_SESSION_PREFIX=d. ZMX_SESSION=test-dt-full ZMX_CLIENT="$id" run "$ZMX" detach
   [ "$status" -eq 0 ]
   wait_for_clients test-dt-full 0
 }

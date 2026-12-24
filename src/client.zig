@@ -184,7 +184,7 @@ fn switchClient(alloc: Allocator, io: Io, name: []const u8, id: u32, target: []c
 /// The terminal a switch is for, from `ZMX_CLIENT`; null when unset.
 fn switchClientId() !?u32 {
     const value = lib_posix.getenv("ZMX_CLIENT") orelse return null;
-    return std.fmt.parseInt(u32, value, 10) catch error.InvalidClientId;
+    return util.parseClientId(value) orelse error.InvalidClientId;
 }
 
 /// The first half of attach with `pty_fd`: create the session on that PTY.

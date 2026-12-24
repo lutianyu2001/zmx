@@ -64,7 +64,7 @@ load test_helper
 
 @test "detach with a ZMX_CLIENT that is no id detaches nobody" {
   local id
-  for id in "" abc -1 "1 2"; do
+  for id in "" abc -1 "1 2" a3f9c1 0A3F9C1 12345678; do
     ZMX_SESSION=whatever ZMX_CLIENT="$id" run "$ZMX" detach
     [ "$status" -eq 1 ]
     [[ "$output" == *"ZMX_CLIENT is not a client id"* ]]

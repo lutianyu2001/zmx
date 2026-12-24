@@ -331,6 +331,35 @@ pub const daemon_features = "detach-client";
 /// The same for `zmx version`, which adds what this zmx's own attach does.
 pub const features = daemon_features ++ " report-leaving";
 
+/// The length of a client id as text, in hex digits.
+const client_id_digits = 7;
+
+/// The largest client id: as many bits as its digits hold.
+pub const max_client_id: u32 = (1 << (4 * client_id_digits)) - 1;
+
+/// A client id as it is reported and shown, with leading zeros: `0a3f9c1`.
+pub fn formatClientId(id: u32) [client_id_digits]u8 {
+    std.debug.assert(id <= max_client_id);
+    var text: [client_id_digits]u8 = undefined;
+    _ = std.fmt.bufPrint(&text, "{x:0>7}", .{id}) catch unreachable;
+    return text;
+}
+
+/// The client id in `ZMX_CLIENT`, or null when `text` is none. Anything
+/// shorter than the seven digits of formatClientId is decimal: a daemon
+/// started by an older zmx counts its clients from 1 and reports `2` or `12`.
+pub fn parseClientId(text: []const u8) ?u32 {
+    if (text.len == 0 or text.len > client_id_digits) return null;
+    const base: u8 = if (text.len == client_id_digits) 16 else 10;
+    // parseInt alone would also take a sign, `_` and uppercase digits.
+    for (text) |char| switch (char) {
+        '0'...'9' => {},
+        'a'...'f' => if (base == 10) return null,
+        else => return null,
+    };
+    return std.fmt.parseInt(u32, text, base) catch unreachable;
+}
+
 /// Tell the terminal which session it is now showing, what is running in it
 /// and which client of the session it is. A snapshot restores what the screen
 /// looks like, but nothing in it says that the program behind it is, say, a
@@ -346,9 +375,7 @@ pub fn writeSessionInfo(
     try writeUserVar(writer, "zmx_session", session_name);
     if (foreground) |name| try writeForeground(writer, name);
     if (client_id) |id| {
-        var buf: [10]u8 = undefined;
-        const digits = std.fmt.bufPrint(&buf, "{d}", .{id}) catch unreachable;
-        try writeUserVar(writer, "zmx_client", digits);
+        try writeUserVar(writer, "zmx_client", &formatClientId(id));
         try writeUserVar(writer, "zmx_features", daemon_features);
     }
 }
@@ -1433,10 +1460,40 @@ test "writeSessionInfo: a client id is reported as zmx_client, with what the dae
     try writeSessionInfo(&output.writer, "dev", null, 7);
     try std.testing.expectEqualStrings(
         "\x1b]1337;SetUserVar=zmx_session=ZGV2\x07" ++
-            "\x1b]1337;SetUserVar=zmx_client=Nw==\x07" ++
+            "\x1b]1337;SetUserVar=zmx_client=MDAwMDAwNw==\x07" ++
             "\x1b]1337;SetUserVar=zmx_features=ZGV0YWNoLWNsaWVudA==\x07",
         output.written(),
     );
+}
+
+test "formatClientId: seven lowercase hex digits, padded with zeros" {
+    try std.testing.expectEqualStrings("0a3f9c1", &formatClientId(0xa3f9c1));
+    try std.testing.expectEqualStrings("0000001", &formatClientId(1));
+    try std.testing.expectEqualStrings("fffffff", &formatClientId(max_client_id));
+}
+
+test "parseClientId: takes back what formatClientId writes" {
+    for ([_]u32{ 1, 12, 0x1234567, 0xa3f9c1, 0xabcdef0, max_client_id }) |id| {
+        try std.testing.expectEqual(id, parseClientId(&formatClientId(id)));
+    }
+}
+
+test "parseClientId: seven digits are hex, fewer are the decimal id of an older daemon" {
+    try std.testing.expectEqual(0x1234567, parseClientId("1234567"));
+    try std.testing.expectEqual(0x12, parseClientId("0000012"));
+    try std.testing.expectEqual(12, parseClientId("12"));
+    try std.testing.expectEqual(2, parseClientId("2"));
+    try std.testing.expectEqual(123456, parseClientId("123456"));
+}
+
+test "parseClientId: anything else is no client id" {
+    for ([_][]const u8{
+        "",        "abc",     "a3f9c1",  "0A3F9C1", "0a3f9cg", "12345678", "00a3f9c1",
+        "-1",      "+1",      "1_0",     "1 2",     " 2",      "2\n",      "0x12",
+        "0x3f9c1", "-a3f9c1", "0a3_f9c",
+    }) |text| {
+        try std.testing.expectEqual(null, parseClientId(text));
+    }
 }
 
 test "writeSessionLeft: every variable of the session info is emptied" {
