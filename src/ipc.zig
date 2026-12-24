@@ -45,6 +45,12 @@ pub const Tag = enum(u8) {
     /// daemon reported to it as `zmx_client`, to another session. Payload:
     /// "<id>\n<session name>". Unlike `Switch`, it does not go to the leader.
     SwitchClient = 252,
+    /// Ask the daemon to detach one attached terminal, named by the same id.
+    /// Payload: "<id>". The daemon answers with `ClientAnswer`.
+    DetachClient = 251,
+    /// What became of a request that names one terminal by its id. Payload is
+    /// `ClientAnswer`.
+    ClientAnswer = 250,
     Unsupported = 255,
     // Non-exhaustive: this enum comes off the wire via bytesToValue and
     // @enumFromInt, so out-of-range values are representable
@@ -88,6 +94,23 @@ pub const Capture = extern struct {
     format: u8,
     _reserved: [3]u8 = @splat(0),
     rows: u32,
+};
+
+/// Payload of `Tag.ClientAnswer`.
+pub const ClientAnswer = extern struct {
+    /// The id the request named.
+    id: u32,
+    outcome: ClientOutcome,
+    _reserved: [3]u8 = @splat(0),
+};
+
+pub const ClientOutcome = enum(u8) {
+    /// The terminal was there, and what was asked of it is under way.
+    done = 0,
+    /// No terminal with that id is attached to the session.
+    no_such_client = 1,
+    // Non-exhaustive, as it comes off the wire.
+    _,
 };
 
 pub fn getTerminalSize(fd: i32) Resize {
@@ -374,20 +397,21 @@ test "Info wire size is frozen" {
     try std.testing.expectEqual(@as(usize, 8), @sizeOf(Header));
     try std.testing.expectEqual(@as(usize, 8), @sizeOf(Resize));
     try std.testing.expectEqual(@as(usize, 8), @sizeOf(Capture));
+    try std.testing.expectEqual(@as(usize, 8), @sizeOf(ClientAnswer));
 }
 
 test "Tag wire values are frozen" {
     inline for (.{
-        .{ Tag.Input, 0 },          .{ Tag.Output, 1 },           .{ Tag.Resize, 2 },
-        .{ Tag.Detach, 3 },         .{ Tag.DetachAll, 4 },        .{ Tag.Kill, 5 },
-        .{ Tag.Info, 6 },           .{ Tag.Init, 7 },             .{ Tag.History, 8 },
-        .{ Tag.Run, 9 },            .{ Tag.Ack, 10 },             .{ Tag.Switch, 11 },
-        .{ Tag.Write, 12 },         .{ Tag.TaskComplete, 13 },    .{ Tag.LabelGet, 14 },
-        .{ Tag.LabelSet, 15 },      .{ Tag.LabelClear, 16 },      .{ Tag.LabelData, 17 },
-        .{ Tag.Send, 18 },          .{ Tag.EnvGet, 19 },          .{ Tag.EnvSet, 20 },
-        .{ Tag.EnvData, 21 },       .{ Tag.Capture, 22 },         .{ Tag.Tail, 23 },
-        .{ Tag.SwitchClient, 252 }, .{ Tag.ForegroundData, 253 }, .{ Tag.ForegroundGet, 254 },
-        .{ Tag.Unsupported, 255 },
+        .{ Tag.Input, 0 },            .{ Tag.Output, 1 },          .{ Tag.Resize, 2 },
+        .{ Tag.Detach, 3 },           .{ Tag.DetachAll, 4 },       .{ Tag.Kill, 5 },
+        .{ Tag.Info, 6 },             .{ Tag.Init, 7 },            .{ Tag.History, 8 },
+        .{ Tag.Run, 9 },              .{ Tag.Ack, 10 },            .{ Tag.Switch, 11 },
+        .{ Tag.Write, 12 },           .{ Tag.TaskComplete, 13 },   .{ Tag.LabelGet, 14 },
+        .{ Tag.LabelSet, 15 },        .{ Tag.LabelClear, 16 },     .{ Tag.LabelData, 17 },
+        .{ Tag.Send, 18 },            .{ Tag.EnvGet, 19 },         .{ Tag.EnvSet, 20 },
+        .{ Tag.EnvData, 21 },         .{ Tag.Capture, 22 },        .{ Tag.Tail, 23 },
+        .{ Tag.ClientAnswer, 250 },   .{ Tag.DetachClient, 251 },  .{ Tag.SwitchClient, 252 },
+        .{ Tag.ForegroundData, 253 }, .{ Tag.ForegroundGet, 254 }, .{ Tag.Unsupported, 255 },
     }) |p| try std.testing.expectEqual(@as(u8, p[1]), @backingInt(p[0]));
 }
 
@@ -421,6 +445,50 @@ pub fn roundTripForTag(
         }
     }
     return error.Unexpected;
+}
+
+pub const ClientRequestError = error{
+    /// No terminal with that id is attached to the session.
+    NoSuchClient,
+    /// The daemon is too old to know the request.
+    Unsupported,
+    /// The daemon did not answer in time.
+    Timeout,
+    Unexpected,
+};
+
+/// Send a request that names one terminal by its id over the connected `fd`,
+/// and wait at most `timeout_ms` for each message the daemon sends back.
+pub fn requestOfClient(
+    alloc: std.mem.Allocator,
+    fd: i32,
+    request_tag: Tag,
+    payload: []const u8,
+    timeout_ms: i32,
+) ClientRequestError!void {
+    send(fd, request_tag, payload) catch return error.Unexpected;
+
+    var sb = SocketBuffer.init(alloc) catch return error.Unexpected;
+    defer sb.deinit();
+    var poll_fds = [_]lib_posix.pollfd{.{ .fd = fd, .events = lib_posix.POLL.IN, .revents = 0 }};
+    while (true) {
+        while (sb.next()) |msg| switch (msg.header.tag) {
+            .Unsupported => return error.Unsupported,
+            .ClientAnswer => {
+                if (msg.payload.len != @sizeOf(ClientAnswer)) return error.Unexpected;
+                return switch (std.mem.bytesToValue(ClientAnswer, msg.payload[0..@sizeOf(ClientAnswer)]).outcome) {
+                    .done => {},
+                    .no_such_client => error.NoSuchClient,
+                    _ => error.Unexpected,
+                };
+            },
+            else => {},
+        };
+        const ready = lib_posix.poll(&poll_fds, timeout_ms) catch return error.Unexpected;
+        if (ready == 0) return error.Timeout;
+        const n = sb.read(fd) catch return error.Unexpected;
+        if (n == 0) return error.Unexpected;
+    }
 }
 
 test "zeroed Info has no stack garbage in wire bytes" {

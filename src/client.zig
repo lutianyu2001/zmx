@@ -134,6 +134,39 @@ pub fn connect(alloc: Allocator, io: Io, name: []const u8) !i32 {
     return socket.sessionConnect(socket_path);
 }
 
+/// How long to wait for a daemon to answer a request about one of its clients.
+const client_request_wait_ms = 5000;
+
+/// Detach the one terminal of the session `name` (its full name, as
+/// `ZMX_SESSION` holds it) that the daemon reported `id` to as `zmx_client`.
+pub fn detachClient(alloc: Allocator, io: Io, name: []const u8, id: u32) !void {
+    signal.ignoreSigpipe();
+    const fd = try connectForClient(alloc, io, name);
+    defer lib_posix.close(fd);
+    var buf: [10]u8 = undefined;
+    const payload = std.fmt.bufPrint(&buf, "{d}", .{id}) catch unreachable;
+    return ipc.requestOfClient(alloc, fd, .DetachClient, payload, client_request_wait_ms);
+}
+
+/// Connect to the session `name` (its full name) for a request about one of
+/// its clients: a session that is gone has no client either.
+fn connectForClient(alloc: Allocator, io: Io, name: []const u8) !i32 {
+    var cfg = try Cfg.init(alloc, io);
+    defer cfg.deinit(alloc);
+    const socket_path = try socket.getSocketPath(alloc, cfg.socket_dir, name);
+    defer alloc.free(socket_path);
+    return socket.sessionConnect(socket_path) catch |err| switch (err) {
+        error.FileNotFound => error.NoSuchClient,
+        error.ConnectionRefused => {
+            var dir = try std.Io.Dir.openDirAbsolute(io, cfg.socket_dir, .{});
+            defer dir.close(io);
+            return if (socket.cleanupStaleSocket(io, dir, name)) error.NoSuchClient else error.Timeout;
+        },
+        error.WouldBlock => error.Timeout,
+        else => err,
+    };
+}
+
 /// The terminal a switch is for, from `ZMX_CLIENT`; null when unset or not a number.
 fn switchClientId() ?u32 {
     const value = lib_posix.getenv("ZMX_CLIENT") orelse return null;

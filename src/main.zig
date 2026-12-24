@@ -25,12 +25,17 @@ fn detectHelp(arg: []const u8) bool {
 
 /// Prints an error message to stderr and exits with status 1.
 fn printError(io: std.Io, comptime fmt: []const u8, args: anytype) noreturn {
+    printErrorStatus(io, 1, fmt, args);
+}
+
+fn printErrorStatus(io: std.Io, status: u8, comptime fmt: []const u8, args: anytype) noreturn {
     var buf: [4096]u8 = undefined;
     var w = std.Io.File.stderr().writer(io, &buf);
     w.interface.print("error: " ++ fmt ++ "\n", args) catch {};
     w.interface.flush() catch {};
-    std.process.exit(1);
+    std.process.exit(status);
 }
+
 pub fn main(init: std.process.Init) !void {
     mainImpl(init) catch |err| switch (err) {
         error.Sighup => signal.reraise(.HUP),
@@ -129,6 +134,7 @@ fn mainImpl(init: std.process.Init) !void {
         defer gpa.free(sesh);
         return labelClear(gpa, io, &cfg, sesh);
     } else if (std.mem.eql(u8, cmd, "detach") or std.mem.eql(u8, cmd, "d")) {
+        if (lib_posix.getenv("ZMX_CLIENT")) |id| return detachClient(gpa, io, id);
         return detachAll(gpa, io, &cfg);
     } else if (std.mem.eql(u8, cmd, "history") or std.mem.eql(u8, cmd, "hi")) {
         var session_name: ?[]const u8 = null;
@@ -683,7 +689,8 @@ fn help(io: std.Io) !void {
         \\                       switch this session)
         \\  ZMX_CLIENT           Client id, reported to its terminal as the zmx_client user
         \\                       variable; with ZMX_SESSION, attach switches that client
-        \\                       instead of the session's leader
+        \\                       instead of the session's leader, and detach detaches
+        \\                       it alone
         \\  ZMX_SESSION_PREFIX   Prefix added to all session names
         \\  ZMX_TRACK_ENV        Comma-separated list of environment variables to track
         \\                       from attaching clients
@@ -702,8 +709,8 @@ fn printVersion(io: std.Io, cfg: *Cfg) !void {
     var buf: [256]u8 = undefined;
     var w = std.Io.File.stdout().writer(io, &buf);
     try w.interface.print(
-        "zmx\t\t{s}\nghostty_vt\t{s}\nsocket_dir\t{s}\nlog_dir\t\t{s}\n",
-        .{ version, ghostty_version, cfg.socket_dir, cfg.log_dir },
+        "zmx\t\t{s}\nghostty_vt\t{s}\nfeatures\t{s}\nsocket_dir\t{s}\nlog_dir\t\t{s}\n",
+        .{ version, ghostty_version, util.features, cfg.socket_dir, cfg.log_dir },
     );
     try w.interface.flush();
 }
@@ -941,6 +948,47 @@ fn detachAll(alloc: std.mem.Allocator, io: std.Io, cfg: *Cfg) !void {
     zmx.detach(alloc, io, session_name) catch |err| switch (err) {
         error.BrokenPipe, error.ConnectionResetByPeer => return,
         else => return err,
+    };
+}
+
+/// Exit statuses of a request about the client `ZMX_CLIENT` names, beside 1
+/// for any other failure.
+const no_such_client_status = 2;
+const daemon_too_old_status = 3;
+
+/// Detach the client `client` names, and no other.
+fn detachClient(alloc: std.mem.Allocator, io: std.Io, client: []const u8) !void {
+    const session_name = socket.getSeshNameFromEnv();
+    if (session_name.len == 0) {
+        return printError(io, "not inside a zmx session (ZMX_SESSION not set)", .{});
+    }
+    // Never detach everyone in place of a client that was not named properly.
+    const id = std.fmt.parseInt(u32, client, 10) catch return printBadClientId(io, client);
+    std.log.info("detach client={d} session={s}", .{ id, session_name });
+    zmx.detachClient(alloc, io, session_name, id) catch |err|
+        return printClientRequestError(io, err, session_name, client);
+}
+
+fn printBadClientId(io: std.Io, client: []const u8) noreturn {
+    return printError(io, "ZMX_CLIENT is not a client id: \"{s}\"", .{client});
+}
+
+fn printClientRequestError(io: std.Io, err: anyerror, session_name: []const u8, client: []const u8) noreturn {
+    return switch (err) {
+        error.NoSuchClient => printErrorStatus(
+            io,
+            no_such_client_status,
+            "no client {s} in session \"{s}\"",
+            .{ client, session_name },
+        ),
+        error.Unsupported => printErrorStatus(
+            io,
+            daemon_too_old_status,
+            "session \"{s}\" runs an older zmx that cannot do this for one client",
+            .{session_name},
+        ),
+        error.Timeout => printError(io, "session \"{s}\" is not responding", .{session_name}),
+        else => printError(io, "cannot reach session \"{s}\": {s}", .{ session_name, @errorName(err) }),
     };
 }
 

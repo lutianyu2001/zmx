@@ -542,6 +542,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                         .Init => try daemon.handleInit(gpa, client, pty_fd, &term, msg.payload),
                         .Switch => try daemon.handleSwitch(gpa, msg.payload),
                         .SwitchClient => daemon.handleSwitchClient(gpa, msg.payload),
+                        .DetachClient => daemon.handleDetachClient(gpa, client, msg.payload),
                         .Resize => try daemon.handleResize(gpa, client, pty_fd, &term, msg.payload),
                         .Detach => {
                             daemon.handleDetach(gpa, client, i);
@@ -565,7 +566,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                         .Tail => client.wants_output = true,
                         .Run => try daemon.handleRun(gpa, io, client, msg.payload),
                         .ForegroundGet => try daemon.handleForegroundGet(gpa, client, pty_fd),
-                        .Ack, .TaskComplete, .LabelData, .EnvData, .ForegroundData, .Unsupported => {},
+                        .Ack, .TaskComplete, .LabelData, .EnvData, .ForegroundData, .ClientAnswer, .Unsupported => {},
                         .Write => try daemon.handleWrite(gpa, client, msg.payload),
                         _ => {
                             std.log.warn(
@@ -609,6 +610,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                 if (last) break :daemon_loop;
             }
         }
+        daemon.closeLeavingClients(gpa);
     }
 }
 
@@ -632,6 +634,9 @@ pub const Client = struct {
     /// The id the daemon gave this terminal on .Init and reported to it as
     /// `zmx_client`; 0 for a client that never sent .Init.
     id: u32 = 0,
+    /// It was asked to be detached by its id: the daemon closes it once this
+    /// pass over the clients is done, since the pass counts on their order.
+    is_leaving: bool = false,
     wants_output: bool = false, // subscribed to .Output/.TaskComplete (sent .Init, .Run, or .Tail)
     read_buf: ipc.SocketBuffer,
     write_buf: std.ArrayList(u8),
@@ -1186,6 +1191,48 @@ pub const Daemon = struct {
             }
         }
         std.log.info("no client {d} to switch", .{request.id});
+    }
+
+    /// Detach the terminal with the id in the payload, leader or not, and
+    /// answer `requester` whether there was one.
+    pub fn handleDetachClient(self: *Daemon, gpa: std.mem.Allocator, requester: *Client, payload: []const u8) void {
+        const id = std.fmt.parseInt(u32, payload, 10) catch {
+            std.log.warn("malformed detach client request", .{});
+            return answerClientRequest(gpa, requester, 0, .no_such_client);
+        };
+        const client = self.terminalClient(id) orelse {
+            std.log.info("no client {d} to detach", .{id});
+            return answerClientRequest(gpa, requester, id, .no_such_client);
+        };
+        client.is_leaving = true;
+        answerClientRequest(gpa, requester, id, .done);
+    }
+
+    /// The attached terminal with the id `id`, if it is still there.
+    fn terminalClient(self: *Daemon, id: u32) ?*Client {
+        for (self.clients.items) |client| {
+            if (client.is_terminal and !client.is_leaving and client.id == id) return client;
+        }
+        return null;
+    }
+
+    fn answerClientRequest(gpa: std.mem.Allocator, requester: *Client, id: u32, outcome: ipc.ClientOutcome) void {
+        const answer = ipc.ClientAnswer{ .id = id, .outcome = outcome };
+        ipc.appendMessage(gpa, &requester.write_buf, .ClientAnswer, std.mem.asBytes(&answer)) catch |err| {
+            std.log.warn("failed to buffer answer for client err={s}", .{@errorName(err)});
+            return;
+        };
+        requester.has_pending_output = true;
+    }
+
+    /// Close the clients that were asked to be detached by their id.
+    fn closeLeavingClients(self: *Daemon, gpa: std.mem.Allocator) void {
+        var i = self.clients.items.len;
+        while (i > 0) {
+            i -= 1;
+            const client = self.clients.items[i];
+            if (client.is_leaving) self.handleDetach(gpa, client, i);
+        }
     }
 
     /// Tell `client` to leave this session for `session_name`.
@@ -1963,6 +2010,55 @@ test "a remaining attached terminal takes over when the leader disconnects" {
     daemon.handleDetach(alloc, leader, 1);
     try std.testing.expectEqual(follower.socket_fd, daemon.leader_client_fd);
     try std.testing.expectEqual(.Resize, std.mem.bytesToValue(ipc.Header, follower.write_buf.items).tag);
+}
+
+test "a terminal is detached by its id once the pass over the clients is done" {
+    const alloc = std.testing.allocator;
+    var daemon = testDaemon();
+    defer daemon.clients.deinit(alloc);
+    defer daemon.handleDetachAll(alloc);
+
+    const a = try lib_posix.pipe2(.{});
+    const b = try lib_posix.pipe2(.{});
+    defer lib_posix.close(b[1]);
+    const first = try testClient(alloc, a[0], true);
+    first.id = 1;
+    try daemon.clients.append(alloc, first);
+    const second = try testClient(alloc, a[1], true);
+    second.id = 2;
+    try daemon.clients.append(alloc, second);
+    // Not a terminal, so its id 0 names nobody.
+    const requester = try testClient(alloc, b[0], false);
+    try daemon.clients.append(alloc, requester);
+
+    const Asked = struct {
+        fn outcome(client: *Client) !ipc.ClientOutcome {
+            const size = @sizeOf(ipc.Header) + @sizeOf(ipc.ClientAnswer);
+            const written = client.write_buf.items;
+            try std.testing.expectEqual(@as(usize, size), written.len);
+            try std.testing.expectEqual(.ClientAnswer, std.mem.bytesToValue(ipc.Header, written).tag);
+            const answer = std.mem.bytesToValue(ipc.ClientAnswer, written[@sizeOf(ipc.Header)..]);
+            client.write_buf.clearRetainingCapacity();
+            return answer.outcome;
+        }
+    };
+
+    for ([_][]const u8{ "3", "0", "", "x", "-1" }) |payload| {
+        daemon.handleDetachClient(alloc, requester, payload);
+        try std.testing.expectEqual(.no_such_client, try Asked.outcome(requester));
+    }
+    daemon.closeLeavingClients(alloc);
+    try std.testing.expectEqual(@as(usize, 3), daemon.clients.items.len);
+
+    daemon.handleDetachClient(alloc, requester, "1");
+    try std.testing.expectEqual(.done, try Asked.outcome(requester));
+    // It is still in the list, but nothing more can be asked of it.
+    try std.testing.expectEqual(@as(usize, 3), daemon.clients.items.len);
+    daemon.handleDetachClient(alloc, requester, "1");
+    try std.testing.expectEqual(.no_such_client, try Asked.outcome(requester));
+
+    daemon.closeLeavingClients(alloc);
+    try std.testing.expectEqualSlices(*Client, &.{ second, requester }, daemon.clients.items);
 }
 
 test "send queues PTY input without changing leader" {

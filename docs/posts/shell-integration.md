@@ -87,11 +87,27 @@ Each time a client attaches or is switched to another session, `zmx` tells the o
 
 - `zmx_session` is the session name
 - `zmx_foreground` is the short name of the process in the foreground, such as `bash` or `nvim`, if it can be determined; it is sent again when the foreground process changes
-- `zmx_client` is the id of the terminal's own client of the session, which `ZMX_CLIENT` takes to switch that terminal alone
+- `zmx_client` is the id of the terminal's own client of the session, which `ZMX_CLIENT` takes to switch or detach that terminal alone
+- `zmx_features` lists, separated by spaces, what the session can be asked to do for one client: `detach-client`
 
-When the client leaves its session (it detaches or is detached, the session ends, or the client fails or is stopped by `SIGINT`, `SIGTERM` or `SIGHUP`), it sets all three to an empty value as the last thing it writes, after it has reset the terminal. A switch to another session sends only the new session's values. A client that is killed outright (`SIGKILL`) writes nothing, and nothing is written when stdout is not a terminal.
+When the client leaves its session (it detaches or is detached, the session ends, or the client fails or is stopped by `SIGINT`, `SIGTERM` or `SIGHUP`), it sets all four to an empty value as the last thing it writes, after it has reset the terminal. A switch to another session sends only the new session's values. A client that is killed outright (`SIGKILL`) writes nothing, and nothing is written when stdout is not a terminal.
 
 A terminal can use these to label a tab or to recognize the program behind a restored screen. Terminals that don't support user variables ignore them.
+
+A terminal can also ask `zmx` to detach its own client, from outside the session and without typing a key into it. `ZMX_SESSION` is the reported session name and `ZMX_CLIENT` the reported id:
+
+```bash
+ZMX_SESSION=dev ZMX_CLIENT=2 zmx detach
+```
+
+The exit status tells what happened:
+
+- `0`: the client was told to detach
+- `1`: another failure, such as a session that does not answer within 5 seconds or a `ZMX_CLIENT` that is not a number
+- `2`: the session has no such client, or is gone
+- `3`: the session was started by an older `zmx`, whose daemon does not know the request
+
+A `zmx` binary that does not list `detach-client` in the `features` line of `zmx version` ignores `ZMX_CLIENT` here and detaches every client, so check for it first. `report-leaving` in the same line means that `zmx attach` empties the user variables when it leaves.
 
 ## environment variables
 

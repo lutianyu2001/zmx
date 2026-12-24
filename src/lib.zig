@@ -23,6 +23,7 @@ pub const KillStatus = client.KillStatus;
 pub const connect = client.connect;
 pub const attach = client.attach;
 pub const detach = client.detach;
+pub const detachClient = client.detachClient;
 pub const list = client.list;
 pub const kill = client.kill;
 pub const run = client.run;

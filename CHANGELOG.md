@@ -21,6 +21,8 @@ Use spec: https://common-changelog.org/
 - `zmx create --pty-fd <N>` and `zmx attach --pty-fd <N>` serve a PTY whose master the calling program passes as file descriptor `N`, with the processes already on it
 - A command zmx does not know runs `zmx-<command>` from `PATH`
 - A client that leaves its session tells the terminal so: it sets the `zmx_session`, `zmx_foreground` and `zmx_client` user variables to an empty value as the last thing it writes
+- `zmx detach` with `ZMX_SESSION` and `ZMX_CLIENT=<id>` detaches that client alone; its exit status is 2 when the session has no such client, and 3 when the session's daemon is older than this request
+- `zmx version` lists, as `features`, what a program that drives zmx may need to know of the binary: `detach-client` and `report-leaving`; attaching reports what the session's daemon can be asked as the `zmx_features` user variable
 
 ### Fixed
 

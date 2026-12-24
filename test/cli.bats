@@ -62,6 +62,15 @@ load test_helper
   [[ "$output" == *"not inside a zmx session"* ]]
 }
 
+@test "detach with a ZMX_CLIENT that is no id detaches nobody" {
+  local id
+  for id in "" abc -1 "1 2"; do
+    ZMX_SESSION=whatever ZMX_CLIENT="$id" run "$ZMX" detach
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ZMX_CLIENT is not a client id"* ]]
+  done
+}
+
 @test "history with no argument outside session exits non-zero" {
   run env -u ZMX_SESSION "$ZMX" history
   [ "$status" -ne 0 ]
@@ -134,6 +143,12 @@ load test_helper
 @test "version exits zero" {
   run "$ZMX" version
   [ "$status" -eq 0 ]
+}
+
+@test "version lists the features callers look for" {
+  run "$ZMX" version
+  [ "$status" -eq 0 ]
+  grep -qx $'features\tdetach-client report-leaving' <<<"$output"
 }
 
 @test "completions with valid shell exits zero" {

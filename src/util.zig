@@ -324,11 +324,19 @@ fn writeUserVar(writer: *std.Io.Writer, name: []const u8, value: []const u8) !vo
     try writer.writeAll("\x07");
 }
 
+/// What a daemon can do for its terminals that older ones cannot, reported to
+/// them as `zmx_features`: words separated by spaces.
+pub const daemon_features = "detach-client";
+
+/// The same for `zmx version`, which adds what this zmx's own attach does.
+pub const features = daemon_features ++ " report-leaving";
+
 /// Tell the terminal which session it is now showing, what is running in it
 /// and which client of the session it is. A snapshot restores what the screen
 /// looks like, but nothing in it says that the program behind it is, say, a
 /// shell or an editor. The client id lets the terminal ask for this client
-/// alone to be switched to another session (`ZMX_CLIENT`).
+/// alone to be detached or switched to another session (`ZMX_CLIENT`), and
+/// `zmx_features` tells it that this daemon takes the first of the two.
 pub fn writeSessionInfo(
     writer: *std.Io.Writer,
     session_name: []const u8,
@@ -341,6 +349,7 @@ pub fn writeSessionInfo(
         var buf: [10]u8 = undefined;
         const digits = std.fmt.bufPrint(&buf, "{d}", .{id}) catch unreachable;
         try writeUserVar(writer, "zmx_client", digits);
+        try writeUserVar(writer, "zmx_features", daemon_features);
     }
 }
 
@@ -351,6 +360,7 @@ pub fn writeSessionLeft(writer: *std.Io.Writer) !void {
     try writeUserVar(writer, "zmx_session", "");
     try writeUserVar(writer, "zmx_foreground", "");
     try writeUserVar(writer, "zmx_client", "");
+    try writeUserVar(writer, "zmx_features", "");
 }
 
 /// The client id and session name of a `SwitchClient` payload, or null when
@@ -1417,13 +1427,14 @@ test "stripAnsi: UTF-8 bytes do not start escape sequences" {
     try testing.expectEqualStrings("Ýmir\nline two\n", result);
 }
 
-test "writeSessionInfo: a client id is reported as zmx_client" {
+test "writeSessionInfo: a client id is reported as zmx_client, with what the daemon can do" {
     var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer output.deinit();
     try writeSessionInfo(&output.writer, "dev", null, 7);
     try std.testing.expectEqualStrings(
         "\x1b]1337;SetUserVar=zmx_session=ZGV2\x07" ++
-            "\x1b]1337;SetUserVar=zmx_client=Nw==\x07",
+            "\x1b]1337;SetUserVar=zmx_client=Nw==\x07" ++
+            "\x1b]1337;SetUserVar=zmx_features=ZGV0YWNoLWNsaWVudA==\x07",
         output.written(),
     );
 }
@@ -1435,7 +1446,8 @@ test "writeSessionLeft: every variable of the session info is emptied" {
     try std.testing.expectEqualStrings(
         "\x1b]1337;SetUserVar=zmx_session=\x07" ++
             "\x1b]1337;SetUserVar=zmx_foreground=\x07" ++
-            "\x1b]1337;SetUserVar=zmx_client=\x07",
+            "\x1b]1337;SetUserVar=zmx_client=\x07" ++
+            "\x1b]1337;SetUserVar=zmx_features=\x07",
         output.written(),
     );
 }

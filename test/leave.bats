@@ -6,7 +6,7 @@
 load test_helper
 
 # The report of a client that is in no session any more.
-LEFT=$'\e]1337;SetUserVar=zmx_session=\a\e]1337;SetUserVar=zmx_foreground=\a\e]1337;SetUserVar=zmx_client=\a'
+LEFT=$'\e]1337;SetUserVar=zmx_session=\a\e]1337;SetUserVar=zmx_foreground=\a\e]1337;SetUserVar=zmx_client=\a\e]1337;SetUserVar=zmx_features=\a'
 # What the client resets its terminal with when it ends.
 RESET=$'\ec\e]110\e\\\e]111\e\\\e]112\e\\'
 
