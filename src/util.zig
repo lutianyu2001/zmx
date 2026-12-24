@@ -344,6 +344,15 @@ pub fn writeSessionInfo(
     }
 }
 
+/// Tell the terminal that it no longer shows a session: the variables of
+/// writeSessionInfo, each with an empty value. A terminal that keeps user
+/// variables would otherwise go on showing the session its client has left.
+pub fn writeSessionLeft(writer: *std.Io.Writer) !void {
+    try writeUserVar(writer, "zmx_session", "");
+    try writeUserVar(writer, "zmx_foreground", "");
+    try writeUserVar(writer, "zmx_client", "");
+}
+
 /// The client id and session name of a `SwitchClient` payload, or null when
 /// it is malformed.
 pub fn parseSwitchClient(payload: []const u8) ?struct { id: u32, session_name: []const u8 } {
@@ -1415,6 +1424,18 @@ test "writeSessionInfo: a client id is reported as zmx_client" {
     try std.testing.expectEqualStrings(
         "\x1b]1337;SetUserVar=zmx_session=ZGV2\x07" ++
             "\x1b]1337;SetUserVar=zmx_client=Nw==\x07",
+        output.written(),
+    );
+}
+
+test "writeSessionLeft: every variable of the session info is emptied" {
+    var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer output.deinit();
+    try writeSessionLeft(&output.writer);
+    try std.testing.expectEqualStrings(
+        "\x1b]1337;SetUserVar=zmx_session=\x07" ++
+            "\x1b]1337;SetUserVar=zmx_foreground=\x07" ++
+            "\x1b]1337;SetUserVar=zmx_client=\x07",
         output.written(),
     );
 }

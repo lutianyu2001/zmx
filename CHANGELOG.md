@@ -20,6 +20,7 @@ Use spec: https://common-changelog.org/
 - `zmx adopt <name> <pid>` moves a terminal that is already running, with its processes, into a new session (Linux; the `zmx-adopt` program, built on reptyr, which Linux release archives carry)
 - `zmx create --pty-fd <N>` and `zmx attach --pty-fd <N>` serve a PTY whose master the calling program passes as file descriptor `N`, with the processes already on it
 - A command zmx does not know runs `zmx-<command>` from `PATH`
+- A client that leaves its session tells the terminal so: it sets the `zmx_session`, `zmx_foreground` and `zmx_client` user variables to an empty value as the last thing it writes
 
 ### Fixed
 

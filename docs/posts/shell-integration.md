@@ -83,12 +83,15 @@ style = "bold magenta"
 
 ## terminal integration
 
-Each time a client attaches, `zmx` tells the outer terminal what it is now showing with two [user variables](https://wezterm.org/shell-integration.html#user-vars) (`OSC 1337;SetUserVar`, base64 encoded):
+Each time a client attaches or is switched to another session, `zmx` tells the outer terminal what it is now showing with [user variables](https://wezterm.org/shell-integration.html#user-vars) (`OSC 1337;SetUserVar`, base64 encoded):
 
 - `zmx_session` is the session name
-- `zmx_foreground` is the short name of the process in the foreground, such as `bash` or `nvim`, if it can be determined
+- `zmx_foreground` is the short name of the process in the foreground, such as `bash` or `nvim`, if it can be determined; it is sent again when the foreground process changes
+- `zmx_client` is the id of the terminal's own client of the session, which `ZMX_CLIENT` takes to switch that terminal alone
 
-A terminal can use these to label a tab or to recognize the program behind a restored screen. They are only sent when a client attaches, so `zmx_foreground` is not updated when the foreground process changes. Terminals that don't support user variables ignore them.
+When the client leaves its session (it detaches or is detached, the session ends, or the client fails or is stopped by `SIGINT`, `SIGTERM` or `SIGHUP`), it sets all three to an empty value as the last thing it writes, after it has reset the terminal. A switch to another session sends only the new session's values. A client that is killed outright (`SIGKILL`) writes nothing, and nothing is written when stdout is not a terminal.
+
+A terminal can use these to label a tab or to recognize the program behind a restored screen. Terminals that don't support user variables ignore them.
 
 ## environment variables
 

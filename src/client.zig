@@ -154,6 +154,33 @@ fn createOnPtyFd(alloc: Allocator, io: Io, name: []const u8, opts: AttachOptions
 
 /// Attach the current process's stdin/stdout TTY to a session (creating if needed).
 pub fn attach(alloc: Allocator, io: Io, name: []const u8, attach_opts: AttachOptions) !void {
+    var attached = false;
+    // Runs after the last session's own cleanup, so the report follows the
+    // terminal reset and is the last thing this client writes. A switch to
+    // another session stays inside attachSession: the next session's daemon
+    // reports itself, and nothing is written between the two.
+    defer if (attached) reportSessionLeft(alloc);
+    return attachSession(alloc, io, name, attach_opts, &attached);
+}
+
+/// Tell the terminal on stdout that this client is in no session any more.
+fn reportSessionLeft(alloc: Allocator) void {
+    var termios: cross.termios = undefined;
+    if (cross.tcgetattr(lib_posix.STDOUT_FILENO, &termios) != 0) return;
+    var report: Io.Writer.Allocating = .init(alloc);
+    defer report.deinit();
+    util.writeSessionLeft(&report.writer) catch return;
+    var rest = report.written();
+    while (rest.len > 0) {
+        const n = lib_posix.write(lib_posix.STDOUT_FILENO, rest) catch return;
+        if (n == 0) return;
+        rest = rest[n..];
+    }
+}
+
+/// `attached` is set once this client has connected to a session, whose
+/// daemon then reports the session to the terminal.
+fn attachSession(alloc: Allocator, io: Io, name: []const u8, attach_opts: AttachOptions, attached: *bool) !void {
     signal.ignoreSigpipe();
     var opts = attach_opts;
     if (opts.pty_fd) |fd| {
@@ -211,6 +238,7 @@ pub fn attach(alloc: Allocator, io: Io, name: []const u8, attach_opts: AttachOpt
     }
 
     const client_sock = try socket.sessionConnect(socket_path);
+    attached.* = true;
 
     var orig_termios: cross.termios = undefined;
     const stdin_is_tty = cross.tcgetattr(lib_posix.STDIN_FILENO, &orig_termios) == 0;
@@ -254,7 +282,7 @@ pub fn attach(alloc: Allocator, io: Io, name: []const u8, attach_opts: AttachOpt
                 new_opts.labels = null;
                 new_opts.command = null;
                 if (looper.cwd) |new_cwd| new_opts.cwd = new_cwd;
-                return attach(alloc, io, target_name, new_opts);
+                return attachSession(alloc, io, target_name, new_opts, attached);
             }
         },
     }
