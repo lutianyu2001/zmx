@@ -160,9 +160,10 @@ PY
 }
 
 @test "attached clients are told when the foreground process changes" {
-  # The second program prints as it runs: a change is looked for after output.
+  # The second program prints as it runs: a change is looked for after output. It
+  # is awk and not sh, which on macOS is bash by its name too.
   "$ZMX" run test-fg-change -d bash -c \
-    'printf "READY_%s\n" OK; read -r _; exec sh -c "while :; do echo tick; sleep 0.2; done"'
+    'printf "READY_%s\n" OK; read -r _; exec awk "BEGIN { while (1) { print \"tick\"; fflush(); system(\"sleep 0.2\") } }"'
   wait_for_output test-fg-change "READY_OK"
 
   attach_output test-fg-change 3 >"$BATS_TEST_TMPDIR/attach.out" &
@@ -172,11 +173,11 @@ PY
   wait "$attach_pid"
 
   output=$(<"$BATS_TEST_TMPDIR/attach.out")
-  local bash_var sh_var
+  local bash_var awk_var
   bash_var=$'\e]1337;SetUserVar=zmx_foreground='"$(printf bash | base64)"$'\a'
-  sh_var=$'\e]1337;SetUserVar=zmx_foreground='"$(printf sh | base64)"$'\a'
-  [[ "$output" == *"$bash_var"*"$sh_var"* ]]
+  awk_var=$'\e]1337;SetUserVar=zmx_foreground='"$(printf awk | base64)"$'\a'
+  [[ "$output" == *"$bash_var"*"$awk_var"* ]]
   # Told once, not with every line the program prints.
-  local rest="${output#*"$sh_var"}"
+  local rest="${output#*"$awk_var"}"
   [[ "$rest" != *zmx_foreground* ]]
 }
