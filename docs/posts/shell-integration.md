@@ -94,20 +94,23 @@ When the client leaves its session (it detaches or is detached, the session ends
 
 A terminal can use these to label a tab or to recognize the program behind a restored screen. Terminals that don't support user variables ignore them.
 
-A terminal can also ask `zmx` to detach its own client, from outside the session and without typing a key into it. `ZMX_SESSION` is the reported session name and `ZMX_CLIENT` the reported id:
+A terminal can also ask `zmx` to switch or detach its own client, from outside the session and without typing a key into it. `ZMX_SESSION` is the reported session name and `ZMX_CLIENT` the reported id:
 
 ```bash
-ZMX_SESSION=dev ZMX_CLIENT=2 zmx detach
+ZMX_SESSION=dev ZMX_CLIENT=2 zmx attach other # switch the client to the session other
+ZMX_SESSION=dev ZMX_CLIENT=2 zmx detach       # detach it
 ```
 
 The exit status tells what happened:
 
-- `0`: the client was told to detach
+- `0`: the client was told to switch or detach
 - `1`: another failure, such as a session that does not answer within 5 seconds or a `ZMX_CLIENT` that is not a number
 - `2`: the session has no such client, or is gone
 - `3`: the session was started by an older `zmx`, whose daemon does not know the request
 
-A `zmx` binary that does not list `detach-client` in the `features` line of `zmx version` ignores `ZMX_CLIENT` here and detaches every client, so check for it first. `report-leaving` in the same line means that `zmx attach` empties the user variables when it leaves.
+A session whose daemon does not report `detach-client` in `zmx_features` may switch the client without being able to say whether it was there. The switch then exits `0` either way.
+
+A `zmx` binary that does not list `detach-client` in the `features` line of `zmx version` ignores `ZMX_CLIENT` for `zmx detach` and detaches every client, so check for it first. `report-leaving` in the same line means that `zmx attach` empties the user variables when it leaves.
 
 ## environment variables
 

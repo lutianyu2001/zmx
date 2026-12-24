@@ -101,23 +101,53 @@ switch_client() {
   wait_for_clients test-sw-pick 2
   sleep 1.5
 
-  ZMX_SESSION=test-sw-pick ZMX_CLIENT=1 "$ZMX" attach test-sw-picked
+  ZMX_SESSION=test-sw-pick ZMX_CLIENT=1 run "$ZMX" attach test-sw-picked
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
   wait_for_clients test-sw-pick 1
   wait_for_clients test-sw-picked 1
 
   kill %1 %2 2>/dev/null || true
 }
 
-@test "switch: ZMX_CLIENT naming no terminal moves nobody" {
+@test "switch: ZMX_CLIENT naming no terminal moves nobody and says so" {
   pty_attach 10 test-sw-none sleep 30 3>&- &
   wait_for_clients test-sw-none 1
 
-  ZMX_SESSION=test-sw-none ZMX_CLIENT=99 "$ZMX" attach test-sw-nowhere
+  ZMX_SESSION=test-sw-none ZMX_CLIENT=99 run "$ZMX" attach test-sw-nowhere
+  [ "$status" -eq 2 ]
+  [ "$output" = 'error: no client 99 in session "test-sw-none"' ]
+  # Nor does the leader stand in for an id that is none.
+  ZMX_SESSION=test-sw-none ZMX_CLIENT=abc run "$ZMX" attach test-sw-nowhere
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ZMX_CLIENT is not a client id"* ]]
   sleep 1
 
   run "$ZMX" list
   [[ "$output" != *"name=test-sw-nowhere"* ]]
   wait_for_clients test-sw-none 1
+
+  kill %1 2>/dev/null || true
+}
+
+@test "switch: ZMX_CLIENT in a session that is gone says so" {
+  ZMX_SESSION=test-sw-gone ZMX_CLIENT=1 run "$ZMX" attach test-sw-nowhere
+  [ "$status" -eq 2 ]
+  [ "$output" = 'error: no client 1 in session "test-sw-gone"' ]
+}
+
+@test "switch: a daemon that does not answer for ZMX_CLIENT is given up on" {
+  pty_attach 15 test-sw-hung sleep 60 3>&- &
+  wait_for_clients test-sw-hung 1
+  local daemon child
+  child=$("$ZMX" list | grep -F "name=test-sw-hung"$'\t' | grep -oE 'pid=[0-9]+' | cut -d= -f2)
+  daemon=$(ps -o ppid= -p "$child" | tr -d ' ')
+  kill -STOP "$daemon"
+
+  ZMX_SESSION=test-sw-hung ZMX_CLIENT=1 run timeout 12 "$ZMX" attach test-sw-nowhere
+  kill -CONT "$daemon"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is not responding"* ]]
 
   kill %1 2>/dev/null || true
 }

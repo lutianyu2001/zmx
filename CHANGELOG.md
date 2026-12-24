@@ -6,6 +6,10 @@ Use spec: https://common-changelog.org/
 
 - Keep soft-wrapped lines wrapped when replaying a session on attach, so they reflow when the client is resized instead of staying cut at the old width
 
+### Changed
+
+- **Breaking:** `zmx attach <other>` with `ZMX_SESSION` and `ZMX_CLIENT=<id>` fails, with exit status 2, when the session has no such client, instead of succeeding without having switched anyone; a `ZMX_CLIENT` that is not a number is an error instead of switching the leader
+
 ### Added
 
 - `zmx create` starts a session without attaching

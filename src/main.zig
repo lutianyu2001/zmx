@@ -230,6 +230,14 @@ fn mainImpl(init: std.process.Init) !void {
             error.Sighup, error.Sigint, error.Sigterm => return err,
             error.NotPtyMaster, error.NoProcessOnPty => return printPtyFdError(io, err, parsed.pty_fd.?),
             error.SessionExists => return printError(io, "session \"{s}\" already exists", .{parsed.session_name}),
+            // Only a switch of the client ZMX_CLIENT names fails with these.
+            error.InvalidClientId => return printBadClientId(io, lib_posix.getenv("ZMX_CLIENT") orelse ""),
+            error.NoSuchClient, error.Unsupported, error.Timeout => return printClientRequestError(
+                io,
+                err,
+                socket.getSeshNameFromEnv(),
+                lib_posix.getenv("ZMX_CLIENT") orelse "",
+            ),
             else => return printError(io, "cannot connect to session \"{s}\": {s}", .{ parsed.session_name, @errorName(err) }),
         };
         return;

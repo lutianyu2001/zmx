@@ -541,7 +541,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                         .Output => try daemon.handleOutput(gpa, msg.payload, &term, &vt_stream),
                         .Init => try daemon.handleInit(gpa, client, pty_fd, &term, msg.payload),
                         .Switch => try daemon.handleSwitch(gpa, msg.payload),
-                        .SwitchClient => daemon.handleSwitchClient(gpa, msg.payload),
+                        .SwitchClient => daemon.handleSwitchClient(gpa, client, msg.payload),
                         .DetachClient => daemon.handleDetachClient(gpa, client, msg.payload),
                         .Resize => try daemon.handleResize(gpa, client, pty_fd, &term, msg.payload),
                         .Detach => {
@@ -1178,19 +1178,19 @@ pub const Daemon = struct {
     }
 
     /// Switch the terminal with the id in the payload, leader or not, to
-    /// another session. A client that has gone is not stood in for by another.
-    pub fn handleSwitchClient(self: *Daemon, gpa: std.mem.Allocator, payload: []const u8) void {
+    /// another session, and answer `requester` whether there was one. A client
+    /// that has gone is not stood in for by another.
+    pub fn handleSwitchClient(self: *Daemon, gpa: std.mem.Allocator, requester: *Client, payload: []const u8) void {
         const request = util.parseSwitchClient(payload) orelse {
             std.log.warn("malformed switch client request", .{});
-            return;
+            return answerClientRequest(gpa, requester, 0, .no_such_client);
         };
-        for (self.clients.items) |client| {
-            if (client.is_terminal and client.id == request.id) {
-                self.queueSwitch(gpa, client, request.session_name);
-                return;
-            }
-        }
-        std.log.info("no client {d} to switch", .{request.id});
+        const client = self.terminalClient(request.id) orelse {
+            std.log.info("no client {d} to switch", .{request.id});
+            return answerClientRequest(gpa, requester, request.id, .no_such_client);
+        };
+        self.queueSwitch(gpa, client, request.session_name);
+        answerClientRequest(gpa, requester, request.id, .done);
     }
 
     /// Detach the terminal with the id in the payload, leader or not, and
@@ -2059,6 +2059,35 @@ test "a terminal is detached by its id once the pass over the clients is done" {
 
     daemon.closeLeavingClients(alloc);
     try std.testing.expectEqualSlices(*Client, &.{ second, requester }, daemon.clients.items);
+}
+
+test "a switch of one terminal by its id is answered" {
+    const alloc = std.testing.allocator;
+    var daemon = testDaemon();
+    defer daemon.clients.deinit(alloc);
+    defer daemon.handleDetachAll(alloc);
+
+    const fds = try lib_posix.pipe2(.{});
+    const attached = try testClient(alloc, fds[0], true);
+    attached.id = 1;
+    try daemon.clients.append(alloc, attached);
+    const requester = try testClient(alloc, fds[1], false);
+    try daemon.clients.append(alloc, requester);
+
+    const cases = [_]struct { []const u8, ipc.ClientOutcome }{
+        .{ "2\nother", .no_such_client },
+        .{ "no id", .no_such_client },
+        .{ "1\nother", .done },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqual(@as(usize, 0), attached.write_buf.items.len);
+        requester.write_buf.clearRetainingCapacity();
+        daemon.handleSwitchClient(alloc, requester, case[0]);
+        try std.testing.expectEqual(.ClientAnswer, std.mem.bytesToValue(ipc.Header, requester.write_buf.items).tag);
+        const answer = std.mem.bytesToValue(ipc.ClientAnswer, requester.write_buf.items[@sizeOf(ipc.Header)..]);
+        try std.testing.expectEqual(case[1], answer.outcome);
+    }
+    try std.testing.expectEqual(.Switch, std.mem.bytesToValue(ipc.Header, attached.write_buf.items).tag);
 }
 
 test "send queues PTY input without changing leader" {

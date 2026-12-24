@@ -44,6 +44,8 @@ pub const Tag = enum(u8) {
     /// Ask the daemon to switch one attached terminal, named by the id the
     /// daemon reported to it as `zmx_client`, to another session. Payload:
     /// "<id>\n<session name>". Unlike `Switch`, it does not go to the leader.
+    /// The daemon answers with `ClientAnswer`; the first daemons that knew the
+    /// request do as it asks and answer nothing.
     SwitchClient = 252,
     /// Ask the daemon to detach one attached terminal, named by the same id.
     /// Payload: "<id>". The daemon answers with `ClientAnswer`.
@@ -452,6 +454,8 @@ pub const ClientRequestError = error{
     NoSuchClient,
     /// The daemon is too old to know the request.
     Unsupported,
+    /// The daemon took the request but is too old to say what became of it.
+    Unanswered,
     /// The daemon did not answer in time.
     Timeout,
     Unexpected,
@@ -459,6 +463,10 @@ pub const ClientRequestError = error{
 
 /// Send a request that names one terminal by its id over the connected `fd`,
 /// and wait at most `timeout_ms` for each message the daemon sends back.
+///
+/// Some daemons know `SwitchClient` but never answer it. A daemon handles one
+/// connection's messages in order, so a request every one of them answers is
+/// sent after it: that answer coming first means there will be no other.
 pub fn requestOfClient(
     alloc: std.mem.Allocator,
     fd: i32,
@@ -467,6 +475,7 @@ pub fn requestOfClient(
     timeout_ms: i32,
 ) ClientRequestError!void {
     send(fd, request_tag, payload) catch return error.Unexpected;
+    if (request_tag == .SwitchClient) send(fd, .ForegroundGet, "") catch return error.Unexpected;
 
     var sb = SocketBuffer.init(alloc) catch return error.Unexpected;
     defer sb.deinit();
@@ -474,6 +483,7 @@ pub fn requestOfClient(
     while (true) {
         while (sb.next()) |msg| switch (msg.header.tag) {
             .Unsupported => return error.Unsupported,
+            .ForegroundData => return error.Unanswered,
             .ClientAnswer => {
                 if (msg.payload.len != @sizeOf(ClientAnswer)) return error.Unexpected;
                 return switch (std.mem.bytesToValue(ClientAnswer, msg.payload[0..@sizeOf(ClientAnswer)]).outcome) {
